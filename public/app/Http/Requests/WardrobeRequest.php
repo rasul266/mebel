@@ -1,0 +1,276 @@
+<?php
+
+namespace App\Http\Requests;
+
+use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\Validator;
+
+class WardrobeRequest extends FormRequest
+{
+    public function authorize(): bool
+    {
+        return $this->user() !== null;
+    }
+
+    public function rules(): array
+    {
+        $board = Rule::in(array_keys(config('wardrobe.boards')));
+
+        return [
+            'title' => ['required', 'string', 'max:120'],
+            'order_id' => ['nullable', 'integer', Rule::exists('orders', 'id')->where('company_id', $this->user()->company_id)],
+            'settings' => ['required', 'array:width,height,depth,thickness,sections,body,front,hinge,handle,markup'],
+            'settings.width' => ['required', 'integer', 'min:1'],
+            'settings.height' => ['required', 'integer', 'min:1'],
+            'settings.depth' => ['required', 'integer', 'min:21'],
+            'settings.thickness' => ['required', 'integer', Rule::in([16, 18])],
+            'settings.sections' => ['required', 'array', 'list', 'between:1,12'],
+            'settings.sections.*' => ['required', 'array:shelves,shelfHeights,rail,width,railHeight,drawers,pitch,mirror,innerDrawers,drawerHeights,drawerBase,extraBlocks,extraMirrors,doorSplits'],
+            'settings.sections.*.doorSplits' => ['sometimes', 'array', 'list'],
+            'settings.sections.*.doorSplits.*' => ['required', 'integer', 'min:1'],
+            'settings.sections.*.extraBlocks' => ['sometimes', 'array', 'list'],
+            'settings.sections.*.extraBlocks.*' => ['required', 'array:drawers,pitch,drawerHeights,drawerBase,innerDrawers'],
+            'settings.sections.*.extraBlocks.*.innerDrawers' => ['sometimes', 'boolean'],
+            'settings.sections.*.extraMirrors' => ['sometimes', 'array', 'list'],
+            'settings.sections.*.extraMirrors.*' => ['nullable', 'array:width,height,left,top'],
+            'settings.sections.*.extraMirrors.*.width' => ['nullable', 'integer', 'min:1'],
+            'settings.sections.*.extraMirrors.*.height' => ['nullable', 'integer', 'min:1'],
+            'settings.sections.*.extraMirrors.*.left' => ['nullable', 'integer', 'min:0'],
+            'settings.sections.*.extraMirrors.*.top' => ['nullable', 'integer', 'min:0'],
+            'settings.sections.*.extraBlocks.*.drawers' => ['required', 'integer', 'between:1,12'],
+            'settings.sections.*.extraBlocks.*.pitch' => ['required', 'integer', 'min:60'],
+            'settings.sections.*.extraBlocks.*.drawerBase' => ['nullable', 'integer', 'min:1'],
+            'settings.sections.*.extraBlocks.*.drawerHeights' => ['nullable', 'array', 'list', 'max:12'],
+            'settings.sections.*.extraBlocks.*.drawerHeights.*' => ['required', 'integer', 'min:56'],
+            'settings.sections.*.drawerHeights' => ['nullable', 'array', 'list', 'max:12'],
+            'settings.sections.*.drawerHeights.*' => ['required', 'integer', 'min:56'],
+            'settings.sections.*.drawerBase' => ['nullable', 'integer', 'min:1'],
+            'settings.sections.*.innerDrawers' => ['sometimes', 'boolean'],
+            'settings.sections.*.mirror' => ['nullable', 'array:width,height,left,top'],
+            'settings.sections.*.mirror.width' => ['nullable', 'integer', 'min:1'],
+            'settings.sections.*.mirror.height' => ['nullable', 'integer', 'min:1'],
+            'settings.sections.*.mirror.left' => ['nullable', 'integer', 'min:0'],
+            'settings.sections.*.mirror.top' => ['nullable', 'integer', 'min:0'],
+            'settings.sections.*.width' => ['nullable', 'integer', 'min:10'],
+            'settings.sections.*.railHeight' => ['nullable', 'integer', 'min:1'],
+            'settings.sections.*.drawers' => ['sometimes', 'integer', 'between:0,12'],
+            'settings.sections.*.pitch' => ['sometimes', 'integer', 'min:60'],
+            'settings.sections.*.shelves' => ['required', 'integer', 'between:0,8'],
+            'settings.sections.*.shelfHeights' => ['nullable', 'array', 'list', 'max:8'],
+            'settings.sections.*.shelfHeights.*' => ['required', 'integer', 'min:1'],
+            'settings.sections.*.rail' => ['required', 'boolean'],
+            'settings.body' => ['required', 'string', $board],
+            'settings.front' => ['required', 'string', $board],
+            'settings.hinge' => ['required', 'string', Rule::in(array_keys(config('wardrobe.hinges')))],
+            'settings.handle' => ['required', 'string', Rule::in(array_keys(config('wardrobe.handles')))],
+            'settings.markup' => ['required', 'integer', 'between:0,300'],
+        ];
+    }
+
+    public function after(): array
+    {
+        return [function (Validator $validator): void {
+            if ($validator->errors()->isNotEmpty()) {
+                return;
+            }
+
+            $settings = $validator->validated()['settings'];
+            $sections = $settings['sections'];
+            $t = (int) $settings['thickness'];
+            $remaining = $settings['width'] - (count($sections) + 1) * $t - array_sum(array_column($sections, 'width'));
+            $free = count(array_filter($sections, fn (array $section): bool => ! isset($section['width'])));
+            if (! $free || $remaining < 10 * $free) {
+                $validator->errors()->add('settings.sections', 'Оставьте место для автоматической секции или разделите шкаф поровну.');
+
+                return;
+            }
+
+            $index = 0;
+            foreach ($sections as $i => $section) {
+                $width = $section['width'] ?? (round($remaining * ($index + 1) / $free) - round($remaining * $index / $free));
+                if (! isset($section['width'])) {
+                    $index++;
+                }
+                $drawers = $section['drawers'] ?? 0;
+                $inner = $section['innerDrawers'] ?? false;
+                $fronts = $section['drawerHeights'] ?? null;
+                if ($fronts !== null && count($fronts) !== (int) $drawers) {
+                    $validator->errors()->add("settings.sections.$i.drawerHeights", 'Проверьте число высот ящиков.');
+
+                    continue;
+                }
+                $span = $fronts === null ? $drawers * ($section['pitch'] ?? 180) : array_sum($fronts) + ($drawers ? 2 * ($drawers + 1) : 0);
+                $floor = 80 + $t;
+                $top = $settings['height'] - $t;
+                $shelves = $section['shelves'];
+                $extra = $section['extraBlocks'] ?? [];
+                $invalid = $extra && ! $drawers;
+                $intervals = [];
+                if ($drawers) {
+                    $lower = $section['drawerBase'] ?? $floor;
+                    $intervals[] = [$lower, $lower + $span + ($lower > $floor ? 2 * $t : $t), $inner, $span];
+                }
+                foreach ($extra as $group) {
+                    $lower = $group['drawerBase'] ?? $floor;
+                    $sizes = $group['drawerHeights'] ?? null;
+                    if ($sizes !== null && count($sizes) !== (int) $group['drawers']) {
+                        $invalid = true;
+                    }
+                    $size = $sizes === null ? $group['drawers'] * $group['pitch'] : array_sum($sizes) + 2 * ($group['drawers'] + 1);
+                    $intervals[] = [$lower, $lower + $size + ($lower > $floor ? 2 * $t : $t), $group['innerDrawers'] ?? true, $size];
+                }
+                sort($intervals);
+                $doorWidth = $width + ($i === 0 ? $t - 2 : $t / 2 - 1)
+                    + ($i === count($sections) - 1 ? $t - 2 : $t / 2 - 1);
+                $cursor = $settings['height'] - 2;
+                $doors = [];
+                foreach (array_reverse($intervals) as [$lo, $hi, $inside, $size]) {
+                    if ($inside) {
+                        $inner = true;
+
+                        continue;
+                    }
+                    $cut = $lo > $floor ? $hi - $t : 82 + $size;
+                    $doors[] = [$cursor, $cut];
+                    $cursor = $lo > $floor ? $lo + $t : 82;
+                }
+                if ($cursor > 82) {
+                    $doors[] = [$cursor, 82];
+                }
+                foreach ($section['doorSplits'] ?? [] as $k => $level) {
+                    $fits = false;
+                    foreach ($intervals as [$lo, $hi, $inside]) {
+                        if ($inside && $level >= $lo && $level <= $hi) {
+                            $validator->errors()->add("settings.sections.$i.doorSplits.$k", 'Стык пересекает внутренний блок ящиков.');
+
+                            continue 2;
+                        }
+                    }
+                    foreach ($doors as $j => [$upper, $lower]) {
+                        if ($level > $lower + 1 && $level < $upper - 1) {
+                            array_splice($doors, $j, 1, [[$upper, $level + 1], [$level - 1, $lower]]);
+                            $fits = true;
+                            break;
+                        }
+                    }
+                    if (! $fits) {
+                        $validator->errors()->add("settings.sections.$i.doorSplits.$k", 'Проверьте высоту стыка в секции '.($i + 1).'.');
+                    }
+                }
+                $mirrors = [$section['mirror'] ?? null, ...($section['extraMirrors'] ?? [])];
+                foreach ($doors as $j => [$upper, $lower]) {
+                    $doorHeight = $upper - $lower;
+                    $mirror = $mirrors[$j] ?? null;
+                    if ($mirror && (($mirror['left'] ?? 0) + ($mirror['width'] ?? $doorWidth) > $doorWidth ||
+                        ($mirror['top'] ?? 0) + ($mirror['height'] ?? $doorHeight) > $doorHeight)) {
+                        $field = $j ? 'extraMirrors.'.($j - 1) : 'mirror';
+                        $validator->errors()->add("settings.sections.$i.$field", 'Зеркало выходит за края дверцы '.($j + 1).' в секции '.($i + 1).'.');
+                    }
+                }
+                foreach ($section['doorSplits'] ?? [] as $level) {
+                    $intervals[] = [$level - $t / 2, $level + $t / 2];
+                }
+                usort($intervals, fn ($a, $b) => $a[0] <=> $b[0]);
+                $base = $floor;
+                $zones = [];
+                foreach ($intervals as [$lo, $hi]) {
+                    if ($lo < $base || $hi > $top) {
+                        $invalid = true;
+                    }
+                    $zones[] = [$base, $lo];
+                    $base = $hi;
+                }
+                $zones[] = [$base, $top];
+                $raised = ! empty($section['doorSplits']) || count($intervals) > 1 || ($intervals && $intervals[0][0] > $floor);
+                if (! $raised && $top - $base < max(10, $shelves * ($t + 1) + 1)) {
+                    $invalid = true;
+                }
+                if ($drawers && ($width <= 26 + ($inner ? 4 : 2) * $t || $settings['depth'] < 70 + ($inner ? 40 + $t : 0))) {
+                    $invalid = true;
+                }
+                $axis = null;
+                if ($section['rail']) {
+                    $auto = $top - ($shelves ? round(($top - $base) * .15) + $t : 0) - 85;
+                    $axis = $section['railHeight'] ?? max($auto, $base + 13);
+                    if (! isset($section['railHeight']) && $raised && $top - $base < 26) {
+                        foreach (array_reverse($zones) as [$lo, $hi]) {
+                            if ($hi - $lo >= 26) {
+                                $axis = $hi - 13;
+                                break;
+                            }
+                        }
+                    }
+                    if (! isset($section['railHeight']) && ! empty($section['doorSplits'])) {
+                        $fixed = $intervals;
+                        foreach ($section['shelfHeights'] ?? [] as $height) {
+                            $fixed[] = [$height - $t, $height];
+                        }
+                        usort($fixed, fn ($a, $b) => $b[1] <=> $a[1]);
+                        $fixed[] = [$floor, $floor];
+                        $ceiling = $top;
+                        $largest = 25;
+                        foreach ($fixed as [$lo, $hi]) {
+                            if ($ceiling - $hi > $largest) {
+                                $largest = $ceiling - $hi;
+                                $axis = max($ceiling - 85, $hi + 13);
+                            }
+                            $ceiling = $lo;
+                        }
+                    }
+                    foreach ($intervals as [$lo, $hi]) {
+                        if ($axis + 13 > $lo && $axis - 13 < $hi) {
+                            $invalid = true;
+                        }
+                    }
+                    $capacity = floor(($axis - $base - 13) / ($t + 1)) + floor(($top - $axis - 13) / ($t + 1));
+                    if ($axis < $floor + 13 || $axis > $top - 13 || (! $raised && ! isset($section['shelfHeights']) && $capacity < $shelves)) {
+                        $invalid = true;
+                    }
+                }
+                if ($raised && ! isset($section['shelfHeights'])) {
+                    $available = 0;
+                    foreach ($zones as [$lo, $hi]) {
+                        $spaces = $axis !== null && $axis > $lo && $axis < $hi ? [$axis - 13 - $lo, $hi - $axis - 13] : [$hi - $lo];
+                        foreach ($spaces as $space) {
+                            $available += max(0, floor(($space - 1) / ($t + 1)));
+                        }
+                    }
+                    $invalid = $invalid || $available < $shelves;
+                }
+                if (isset($section['shelfHeights'])) {
+                    $heights = $section['shelfHeights'];
+                    $ceiling = $top;
+                    if (count($heights) !== (int) $shelves) {
+                        $validator->errors()->add("settings.sections.$i.shelfHeights", 'Число высот должно совпадать с числом полок.');
+                    }
+                    foreach ($heights as $j => $height) {
+                        $bottom = $height - $t;
+                        if ($height > $ceiling || $bottom < $floor || ($axis !== null && $height > $axis - 13 && $bottom < $axis + 13)) {
+                            $validator->errors()->add("settings.sections.$i.shelfHeights.$j", 'Проверьте высоту полки '.($j + 1).' в секции '.($i + 1).'.');
+                        }
+                        foreach ($intervals as [$lo, $hi]) {
+                            if ($height > $lo && $bottom < $hi) {
+                                $validator->errors()->add("settings.sections.$i.shelfHeights.$j", 'Полка пересекает блок ящиков или полку стыка.');
+                            }
+                        }
+                        $ceiling = $bottom;
+                    }
+                }
+                if ($invalid) {
+                    $validator->errors()->add("settings.sections.$i", 'Проверьте размеры и наполнение секции '.($i + 1).'.');
+                }
+            }
+        }];
+    }
+
+    public function messages(): array
+    {
+        return [
+            'title.required' => 'Укажите название проекта.',
+            'title.max' => 'Название проекта должно быть короче 121 символа.',
+            'order_id.exists' => 'Выберите заказ своей мастерской.',
+            'settings.*' => 'Проверьте размеры, материалы и наполнение шкафа.',
+        ];
+    }
+}

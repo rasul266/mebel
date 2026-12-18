@@ -1,0 +1,48 @@
+.crm{--nav:218px;--teal:#186553;--line:#dfe6e2;padding-left:var(--nav);background:#f5f7f6;color:#203730}
+.crm .button{background:var(--teal);border-color:var(--teal);gap:9px}
+.crm .button:hover{background:#104d40}
+.icon{vertical-align:middle;flex-shrink:0}
+#sidebar{position:fixed;left:0;top:0;bottom:0;z-index:5;display:flex;flex-direction:column;background:#163b34;color:#d6e5df;width:var(--nav);padding:0 15px;overflow:auto}
+#sidebar .brand{color:#fff;padding:22px 10px 34px;font-size:25px;letter-spacing:-.7px}
+#sidebar .mark{border-radius:11px;width:36px;height:36px;line-height:32px;background:#c2dfb6;color:#153e34;font-size:27px}
+#sidebar nav a,#sidebar summary{display:flex;align-items:center;gap:12px;padding:12px 13px;border-radius:9px;font-size:15px;cursor:pointer;color:inherit;font-weight:500;line-height:22px}
+#sidebar nav a:hover,#sidebar summary:hover{background:#ffffff0d;text-decoration:none}
+#sidebar summary::-webkit-details-marker{display:none}
+#sidebar summary svg:last-child{margin-left:auto;width:15px;transform:rotate(-90deg)}
+#sidebar details[open] svg:last-child{transform:none}
+#sidebar details{margin-top:5px}
+#sidebar details a{font-size:14px;padding:10px 5px 10px 45px;position:relative;color:#c2d6cf;font-weight:400}
+#sidebar details a:before{content:"";position:absolute;left:23px;width:1px;background:#ffffff30;height:100%}
+#sidebar .current{color:#fff}
+#sidebar nav .active{color:#f1fff0;background:#ffffff17;font-weight:600}
+#sidebar details a.active:after{content:"";position:absolute;left:20px;top:calc(50% - 3px);width:7px;height:7px;background:#c2dfb6;border-radius:100%}
+.account{margin-top:auto;display:flex;align-items:center;gap:10px;padding:20px 4px;border-top:1px solid #ffffff21;font-size:14px}
+.account>span{display:grid;place-items:center;width:34px;height:34px;background:#386055;border-radius:100%;flex-shrink:0}
+.account>div{min-width:0}
+.account small,.account strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.account small{color:#adc3bc;font-size:12px}
+.account form{margin-left:auto}
+.account button,.mobile-bar button{border:0;background:none;color:inherit;padding:5px}
+.account button:hover{color:white}
+.mobile-bar,.nav-screen{display:none}
+.crm .container{margin:38px auto}
+.crm .container h1{font-size:34px;overflow-wrap:anywhere}
+.crm .card{border-radius:14px;border-color:var(--line)}
+.linked-projects{margin-bottom:20px;padding:20px 26px}
+.linked-projects .section-title{margin:0 0 6px}
+.linked-projects .order-row{overflow-wrap:anywhere;padding:10px 0}
+.catalog{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(345px,100%),1fr));gap:20px}
+.catalog h2{font-size:20px}
+.catalog .card>div{display:flex;align-items:center;gap:10px;padding:12px 0;font-size:14px;border-top:1px solid var(--line)}
+.catalog strong{margin-left:auto;white-space:nowrap}
+.swatch{width:26px;height:26px;display:inline-block;flex-shrink:0;box-shadow:inset 0 0 0 1px #0001;border-radius:6px}
+@media(max-width:1150px){.crm{--nav:195px}#sidebar{padding:0 9px}#sidebar details a{padding-left:37px}}
+@media(max-width:1000px){
+    .crm{padding-left:0;--nav:220px}
+    .mobile-bar{height:48px;display:flex;align-items:center;padding:0 12px;background:#163b34;color:white;font-size:20px;font-weight:600}
+    .mobile-bar button{margin-right:12px}
+    .mobile-bar span{color:#c2dfb6}
+    #sidebar{display:none}
+    .nav-open #sidebar{display:flex}
+    .nav-open .nav-screen{position:fixed;display:block;inset:0;border:none;background:#14242170;z-index:4}
+}
