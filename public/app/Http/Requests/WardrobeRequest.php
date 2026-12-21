@@ -26,7 +26,31 @@ class WardrobeRequest extends FormRequest
             'settings.depth' => ['required', 'integer', 'min:21'],
             'settings.thickness' => ['required', 'integer', Rule::in([16, 18])],
             'settings.sections' => ['required', 'array', 'list', 'between:1,12'],
-            'settings.sections.*' => ['required', 'array:shelves,shelfHeights,rail,width,railHeight,drawers,pitch,mirror,innerDrawers,drawerHeights,drawerBase,extraBlocks,extraMirrors,doorSplits'],
+            'settings.sections.*' => ['required', 'array:shelves,shelfHeights,rail,width,railHeight,drawers,pitch,mirror,innerDrawers,drawerHeights,drawerBase,extraBlocks,extraMirrors,doorSplits,lower,upper'],
+            'settings.sections.*.lower' => ['nullable', 'array:span,level,type,count,mirrors,doorCount'],
+            'settings.sections.*.lower.doorCount' => ['sometimes', Rule::in(['auto', ...range(1, 12)])],
+            'settings.sections.*.lower.mirrors' => ['sometimes', 'array', 'list', 'max:12'],
+            'settings.sections.*.lower.mirrors.*' => ['nullable', 'array:width,height,left,top'],
+            'settings.sections.*.lower.mirrors.*.width' => ['nullable', 'integer', 'min:1'],
+            'settings.sections.*.lower.mirrors.*.height' => ['nullable', 'integer', 'min:1'],
+            'settings.sections.*.lower.mirrors.*.left' => ['nullable', 'integer', 'min:0'],
+            'settings.sections.*.lower.mirrors.*.top' => ['nullable', 'integer', 'min:0'],
+            'settings.sections.*.lower.span' => ['required_with:settings.sections.*.lower', 'integer', 'between:2,12'],
+            'settings.sections.*.lower.level' => ['required_with:settings.sections.*.lower', 'integer', 'min:1'],
+            'settings.sections.*.lower.type' => ['required_with:settings.sections.*.lower', 'in:drawers,doors,open'],
+            'settings.sections.*.lower.count' => ['required_with:settings.sections.*.lower', 'integer', 'between:0,12'],
+            'settings.sections.*.upper' => ['nullable', 'array:span,level,type,count,mirrors,doorCount'],
+            'settings.sections.*.upper.doorCount' => ['sometimes', Rule::in(['auto', ...range(1, 12)])],
+            'settings.sections.*.upper.mirrors' => ['sometimes', 'array', 'list', 'max:12'],
+            'settings.sections.*.upper.mirrors.*' => ['nullable', 'array:width,height,left,top'],
+            'settings.sections.*.upper.mirrors.*.width' => ['nullable', 'integer', 'min:1'],
+            'settings.sections.*.upper.mirrors.*.height' => ['nullable', 'integer', 'min:1'],
+            'settings.sections.*.upper.mirrors.*.left' => ['nullable', 'integer', 'min:0'],
+            'settings.sections.*.upper.mirrors.*.top' => ['nullable', 'integer', 'min:0'],
+            'settings.sections.*.upper.span' => ['required_with:settings.sections.*.upper', 'integer', 'between:2,12'],
+            'settings.sections.*.upper.level' => ['required_with:settings.sections.*.upper', 'integer', 'min:1'],
+            'settings.sections.*.upper.type' => ['required_with:settings.sections.*.upper', 'in:doors,open'],
+            'settings.sections.*.upper.count' => ['required_with:settings.sections.*.upper', 'integer', 'between:0,8'],
             'settings.sections.*.doorSplits' => ['sometimes', 'array', 'list'],
             'settings.sections.*.doorSplits.*' => ['required', 'integer', 'min:1'],
             'settings.sections.*.extraBlocks' => ['sometimes', 'array', 'list'],
@@ -86,12 +110,48 @@ class WardrobeRequest extends FormRequest
                 return;
             }
 
+            $limits = ['lower' => [], 'upper' => []];
+            $groups = [];
+            foreach (['lower', 'upper'] as $side) {
+                foreach ($sections as $start => $item) {
+                    if (! isset($item[$side])) {
+                        continue;
+                    }
+                    $group = $item[$side];
+                    $field = "settings.sections.$start.$side";
+                    if (! isset($group['level'], $group['type'], $group['span'], $group['count']) || isset($limits[$side][$start]) || $start + $group['span'] > count($sections)) {
+                        $validator->errors()->add($field, 'Выберите свободные соседние секции.');
+
+                        return;
+                    }
+                    $count = $group['count'];
+                    $level = $group['level'];
+                    $drawers = $group['type'] === 'drawers';
+                    $clear = $side === 'upper' ? $level : $level - 80 - 1.5 * $t;
+                    if ($clear < max(10, $drawers ? 60 * $count : ($t + 1) * $count + 1) ||
+                        ($drawers ? ($count < 1 || $settings['depth'] < 70) : $count > 8)) {
+                        $validator->errors()->add($field, 'Проверьте высоту и наполнение общего отделения.');
+
+                        return;
+                    }
+                    for ($j = $start; $j < $start + $group['span']; $j++) {
+                        $limits[$side][$j] = $level;
+                    }
+                    $groups[] = [$side, $start, $group];
+                }
+            }
+            $widths = [];
+            $sectionDoorWidths = [];
             $index = 0;
             foreach ($sections as $i => $section) {
                 $width = $section['width'] ?? (round($remaining * ($index + 1) / $free) - round($remaining * $index / $free));
                 if (! isset($section['width'])) {
                     $index++;
                 }
+                $widths[] = $width;
+                $doorWidth = $width + ($i === 0 ? $t - 2 : $t / 2 - 1)
+                    + ($i === count($sections) - 1 ? $t - 2 : $t / 2 - 1);
+                $sectionDoorWidths[] = $doorWidth;
                 $drawers = $section['drawers'] ?? 0;
                 $inner = $section['innerDrawers'] ?? false;
                 $fronts = $section['drawerHeights'] ?? null;
@@ -101,8 +161,16 @@ class WardrobeRequest extends FormRequest
                     continue;
                 }
                 $span = $fronts === null ? $drawers * ($section['pitch'] ?? 180) : array_sum($fronts) + ($drawers ? 2 * ($drawers + 1) : 0);
-                $floor = 80 + $t;
-                $top = $settings['height'] - $t;
+                $lowerLevel = $limits['lower'][$i] ?? null;
+                $upperClear = $limits['upper'][$i] ?? null;
+                $floor = $lowerLevel !== null ? $lowerLevel + $t / 2 : 80 + $t;
+                $frontEnd = $lowerLevel !== null ? $lowerLevel + 1 : 82;
+                $top = $settings['height'] - $t - ($upperClear !== null ? $upperClear + $t : 0);
+                if (($lowerLevel !== null || $upperClear !== null) && $top - $floor < 10) {
+                    $validator->errors()->add("settings.sections.$i", 'Уменьшите высоту антресоли или общего низа.');
+
+                    continue;
+                }
                 $shelves = $section['shelves'];
                 $extra = $section['extraBlocks'] ?? [];
                 $invalid = $extra && ! $drawers;
@@ -121,9 +189,7 @@ class WardrobeRequest extends FormRequest
                     $intervals[] = [$lower, $lower + $size + ($lower > $floor ? 2 * $t : $t), $group['innerDrawers'] ?? true, $size];
                 }
                 sort($intervals);
-                $doorWidth = $width + ($i === 0 ? $t - 2 : $t / 2 - 1)
-                    + ($i === count($sections) - 1 ? $t - 2 : $t / 2 - 1);
-                $cursor = $settings['height'] - 2;
+                $cursor = $upperClear !== null ? $top + $t / 2 - 1 : $settings['height'] - 2;
                 $doors = [];
                 foreach (array_reverse($intervals) as [$lo, $hi, $inside, $size]) {
                     if ($inside) {
@@ -131,12 +197,12 @@ class WardrobeRequest extends FormRequest
 
                         continue;
                     }
-                    $cut = $lo > $floor ? $hi - $t : 82 + $size;
+                    $cut = $lo > $floor ? $hi - $t : $frontEnd + $size;
                     $doors[] = [$cursor, $cut];
-                    $cursor = $lo > $floor ? $lo + $t : 82;
+                    $cursor = $lo > $floor ? $lo + $t : $frontEnd;
                 }
-                if ($cursor > 82) {
-                    $doors[] = [$cursor, 82];
+                if ($cursor > $frontEnd) {
+                    $doors[] = [$cursor, $frontEnd];
                 }
                 foreach ($section['doorSplits'] ?? [] as $k => $level) {
                     $fits = false;
@@ -261,7 +327,60 @@ class WardrobeRequest extends FormRequest
                     $validator->errors()->add("settings.sections.$i", 'Проверьте размеры и наполнение секции '.($i + 1).'.');
                 }
             }
+            foreach ($groups as [$side, $start, $group]) {
+                $span = $group['span'];
+                $width = array_sum(array_slice($widths, $start, $span)) + ($span - 1) * $t;
+                if ($group['type'] === 'doors') {
+                    $leaves = $this->sharedDoorWidths(array_slice($sectionDoorWidths, $start, $span), $group['doorCount'] ?? null);
+                    if (min($leaves) < 1) {
+                        $validator->errors()->add("settings.sections.$start.$side.doorCount", 'Уменьшите число дверей общего отделения.');
+
+                        continue;
+                    }
+                    $height = $side === 'upper' ? $group['level'] + 1.5 * $t - 3 : $group['level'] - 83;
+                    foreach ($leaves as $k => $leaf) {
+                        $mirror = $group['mirrors'][$k] ?? null;
+                        if ($mirror && (($mirror['left'] ?? 0) + ($mirror['width'] ?? $leaf) > $leaf ||
+                            ($mirror['top'] ?? 0) + ($mirror['height'] ?? $height) > $height)) {
+                            $validator->errors()->add("settings.sections.$start.$side.mirrors.$k", 'Зеркало выходит за края двери общего отделения.');
+                        }
+                    }
+                }
+                if ($group['type'] === 'drawers' && $width <= 26 + 2 * $t) {
+                    $validator->errors()->add("settings.sections.$start.lower", 'Недостаточно ширины для общих ящиков.');
+                }
+            }
         }];
+    }
+
+    // Match the cabinet preview, including its rounding of each 2 mm joint.
+    private function sharedDoorWidths(array $fronts, int|string|null $choice): array
+    {
+        $span = count($fronts);
+        if ($choice === null) {
+            $usable = array_sum($fronts) + 2 * $span - 4;
+
+            return [floor($usable / 2), ceil($usable / 2)];
+        }
+        $count = $choice === 'auto' ? $span : (int) $choice;
+        $widths = [];
+        if ($count <= $span) {
+            $start = 0;
+            for ($i = 1; $i <= $count; $i++) {
+                $end = (int) round($span * $i / $count);
+                $widths[] = array_sum(array_slice($fronts, $start, $end - $start)) + 2 * ($end - $start - 1);
+                $start = $end;
+            }
+        } else {
+            foreach ($fronts as $i => $width) {
+                $pieces = round($count * ($i + 1) / $span) - round($count * $i / $span);
+                for ($j = 0; $j < $pieces; $j++) {
+                    $widths[] = round(($width + 2) * ($j + 1) / $pieces) - round(($width + 2) * $j / $pieces) - 2;
+                }
+            }
+        }
+
+        return $widths;
     }
 
     public function messages(): array

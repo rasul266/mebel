@@ -64,6 +64,35 @@
                     <div id="bays" aria-label="Секции слева направо"></div>
                     <div class="pair custom"><label for="opening">Проём, мм</label><button class="auto" id="auto-width">Авто</button><input id="opening" type="number" min="10" inputmode="numeric" required></div>
                     <small class="note" id="bay-note"></small>
+                    @foreach (['upper', 'lower'] as $side)
+                        <section id="{{ $side }}-panel" hidden>
+                            <div class="pair"><strong>{{ $side === 'upper' ? 'Общий верх' : 'Общий низ' }}</strong><button class="auto" id="{{ $side }}-toggle" type="button">{{ $side === 'upper' ? 'Объединить сверху' : 'Объединить снизу' }}</button></div>
+                            <div id="{{ $side }}-fields" hidden>
+                                <div class="pair"><label for="{{ $side }}-span" id="{{ $side }}-start">Секции</label><select id="{{ $side }}-span"></select></div>
+                                <div class="pair"><label for="{{ $side }}-type">{{ $side === 'upper' ? 'Антресоль' : 'Наполнение' }}</label><select id="{{ $side }}-type">
+                                    @if ($side === 'lower')
+                                        <option value="drawers">Общие ящики</option>
+                                    @endif
+                                    <option value="doors">Распашные двери</option>
+                                    <option value="open">Открытая ниша</option>
+                                </select></div>
+                                <div class="pair" id="{{ $side }}-door-row">
+                                    <label for="{{ $side }}-doors">Дверцы, шт.</label>
+                                    <select id="{{ $side }}-doors">
+                                        <option value="auto">По секциям</option>
+                                        @for ($number = 1; $number <= 12; $number++)
+                                            <option value="{{ $number }}">{{ $number }}</option>
+                                        @endfor
+                                        <option value="equal">2 поровну</option>
+                                    </select>
+                                </div>
+                                <p class="note" id="{{ $side }}-door-info"></p>
+                                <div class="pair custom"><label for="{{ $side }}-level">{{ $side === 'upper' ? 'Чистая высота, мм' : 'Стык от пола, мм' }}</label><input id="{{ $side }}-level" type="number" step="1" inputmode="numeric" required></div>
+                                <div class="pair custom"><label for="{{ $side }}-count" id="{{ $side }}-label">Полки</label><input id="{{ $side }}-count" type="number" step="1" inputmode="numeric" required></div>
+                            </div>
+                            <p class="note" id="{{ $side }}-note"></p>
+                        </section>
+                    @endforeach
                     <div class="pair"><strong>Фасады секции</strong><button class="auto" type="button" id="split-add">+ Разделить фасад</button></div>
                     <div id="split-fields"></div>
                     <p class="note" id="split-info"></p>
@@ -196,33 +225,7 @@
             </div>
         </aside>
     </div>
-    <div id="toast" role="status" hidden></div>
-    <dialog id="save-dialog">
-        <form id="project-form">
-            <div class="dialog-title"><h2>Сохранить проект</h2><button class="close" type="button" aria-label="Закрыть">@include('layouts.icon',['icon'=>'close'])</button></div>
-            <label for="title">Название проекта</label>
-            <input id="title" maxlength="120" required value="{{ $record?->title ?? 'Распашной шкаф' }}">
-            <label for="order">Заказ</label>
-            <select id="order">
-                <option value="">Без привязки к заказу</option>
-                @foreach($orders as $order)
-                    <option value="{{ $order->id }}" @selected($orderId===$order->id)>№ {{ $order->id }} · {{ $order->title }}</option>
-                @endforeach
-            </select>
-            <p class="note">Проект виден только в CRM. Клиенту он не отправляется.</p>
-            <p id="save-error" role="alert"></p>
-            <div class="tools"><button class="button" type="submit">Сохранить</button><button id="copy" type="submit" class="outline" hidden>Создать копию</button></div>
-        </form>
-    </dialog>
-    <dialog id="report">
-        <div class="dialog-title"><h2 id="report-title"></h2><button class="close" aria-label="Закрыть">@include('layouts.icon',['icon'=>'close'])</button></div>
-        <p id="subtitle"></p>
-        <div id="report-body"></div>
-        <div class="tools">
-            <label id="markup-label" for="markup">Наценка, % <input type="number" min="0" max="300" required id="markup"><span class="field-error" id="markup-error"></span></label>
-            <button id="print" class="outline">@include('layouts.icon',['icon'=>'print']) Печать / PDF</button>
-        </div>
-    </dialog>
+    @include('layouts.project-dialogs',['defaultTitle'=>'Распашной шкаф'])
     <script>
         window.wardrobeData = {{ Illuminate\Support\Js::from(['settings'=>$settings,'catalog'=>config('wardrobe'),'store'=>route('wardrobes.store'),'update'=>$record?route('wardrobes.update',$record->id):null]) }};
     </script>

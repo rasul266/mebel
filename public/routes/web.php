@@ -14,6 +14,12 @@ Route::middleware('guest')->group(function () {
 });
 
 Route::middleware('auth')->group(function () {
+    Route::prefix('constructor/shelves')->name('shelves.')->controller(WardrobeController::class)->group(function () {
+        Route::get('/', 'editor')->name('create');
+        Route::post('/', 'saveShelves')->name('store');
+        Route::get('/{project}', 'editor')->whereNumber('project')->name('edit');
+        Route::patch('/{project}', 'saveShelves')->whereNumber('project')->name('update');
+    });
     Route::prefix('constructor')->name('wardrobes.')->controller(WardrobeController::class)->group(function () {
         Route::get('/projects', 'index')->name('index');
         Route::get('/catalog', 'catalog')->name('catalog');

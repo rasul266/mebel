@@ -4,9 +4,10 @@
     <a class="back" href="{{ route('orders.index') }}">← Все заказы</a>
     <div class="page-heading"><div><p class="eyebrow">ЗАКАЗ № {{ $order->id }}</p><h1>{{ $order->title }}</h1><p class="muted">{{ $order->client_name }}</p></div><span class="pill">{{ $order->stage->label() }}</span></div>
     <section class="card linked-projects">
-        <div class="section-title"><h2>Проекты шкафа</h2><a href="{{ route('wardrobes.create', ['order'=>$order->id]) }}">+ Создать шкаф</a></div>
-        @foreach($wardrobes as $wardrobe)
-            <a class="order-row" href="{{ route('wardrobes.edit',$wardrobe->id) }}">@include('layouts.icon',['icon'=>'cabinet']) {{ $wardrobe->title }} ↗</a>
+        <div class="section-title"><h2>Проекты</h2><a href="{{ route('wardrobes.create', ['order'=>$order->id]) }}">+ Создать шкаф</a><a href="{{ route('shelves.create', ['order'=>$order->id]) }}">+ Полки</a></div>
+        @foreach($projects as $project)
+            @php($shelves = $project->kind === 'shelves')
+            <a class="order-row" href="{{ route($shelves ? 'shelves.edit' : 'wardrobes.edit',$project->id) }}">@include('layouts.icon',['icon'=>$shelves ? 'layers' : 'cabinet']) {{ $project->title }} ↗</a>
         @endforeach
     </section>
     <div class="detail-grid">

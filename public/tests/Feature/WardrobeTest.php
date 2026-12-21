@@ -248,6 +248,89 @@ class WardrobeTest extends TestCase
         $this->patchJson($url, $data)->assertUnprocessable();
     }
 
+    public function test_shared_lower_modules_preserve_settings_and_validate_available_space(): void
+    {
+        $this->actingAs(User::factory()->create());
+        $data = $this->project();
+        $base = ['shelves' => 1, 'rail' => false, 'lower' => null];
+        $group = ['type' => 'drawers', 'span' => 2, 'level' => 600, 'count' => 2];
+        foreach (['drawers', 'open', 'doors'] as $type) {
+            $data['settings']['sections'] = [['lower' => ['type' => $type] + $group] + $base, $base];
+            $url = $this->postJson(route('wardrobes.store'), $data)->assertOk()->json('url');
+            $this->get($url)->assertViewHas('settings', $data['settings']);
+        }
+        $data['settings']['sections'][0]['lower']['mirrors'] = [null, ['height' => 517]];
+        $this->patchJson($url, $data)->assertOk();
+        $data['settings']['sections'][0]['lower']['mirrors'][1]['height']++;
+        $this->patchJson($url, $data)->assertUnprocessable();
+        foreach ([['span' => 3], ['count' => 0], ['level' => 180], ['type' => 'bad']] as $change) {
+            $data['settings']['sections'][0]['lower'] = $change + $group;
+            $this->patchJson($url, $data)->assertUnprocessable();
+        }
+        $data['settings']['sections'][0]['lower'] = $group;
+        foreach ([['lower' => $group], ['shelfHeights' => [500]], ['doorSplits' => [510]], ['mirror' => ['height' => 1500]], ['drawers' => 1, 'drawerBase' => 300]] as $change) {
+            $data['settings']['sections'][1] = $change + $base;
+            $this->patchJson($url, $data)->assertUnprocessable();
+        }
+    }
+
+    public function test_shared_mezzanine_saves_independently_of_lower_group_and_limits_section_contents(): void
+    {
+        $this->actingAs(User::factory()->create());
+        $data = $this->project();
+        $base = ['rail' => false, 'shelves' => 0, 'upper' => null];
+        $upper = ['span' => 3, 'level' => 400, 'type' => 'doors', 'count' => 0, 'mirrors' => [null, ['height' => 421]]];
+        $lower = ['span' => 2, 'level' => 600, 'type' => 'open', 'count' => 1];
+        $sections = [compact('upper', 'lower') + $base, $base, ['shelves' => 1, 'shelfHeights' => [1618]] + $base];
+        $data['settings']['sections'] = $sections;
+        $url = $this->postJson(route('wardrobes.store'), $data)->assertOk()->json('url');
+        $this->get($url)->assertViewHas('settings', $data['settings']);
+        foreach ([['span' => 4], ['level' => 1500], ['mirrors' => [['height' => 422]]], ['type' => 'drawers']] as $change) {
+            $data['settings']['sections'][0]['upper'] = $change + $upper;
+            $this->patchJson($url, $data)->assertUnprocessable();
+        }
+        $data['settings']['sections'] = $sections;
+        foreach ([['upper' => $upper], ['rail' => true, 'railHeight' => 1650], ['doorSplits' => [1800]], ['shelves' => 1, 'shelfHeights' => [1619]], ['drawers' => 1, 'drawerBase' => 1500]] as $change) {
+            $data['settings']['sections'][1] = $change + $base;
+            $this->patchJson($url, $data)->assertUnprocessable();
+        }
+        $data['settings']['sections'] = $sections;
+        $data['settings']['sections'][0]['upper'] = ['type' => 'open', 'count' => 1, 'span' => 2, 'level' => 500];
+        $this->patchJson($url, $data)->assertOk();
+        $this->get($url)->assertViewHas('settings', $data['settings']);
+    }
+
+    public function test_shared_door_counts_and_mirrors_use_section_front_widths(): void
+    {
+        $this->actingAs(User::factory()->create());
+        foreach (['upper', 'lower'] as $side) {
+            $data = $this->project();
+            $base = ['rail' => false, 'shelves' => 0];
+            $module = ['type' => 'doors', 'span' => 3, 'count' => 0, 'level' => 400, 'doorCount' => 'auto',
+                'mirrors' => [null, null, ['width' => 257]]];
+            $data['settings']['sections'] = [[$side => $module, 'width' => 400] + $base, ['width' => 300] + $base, $base];
+            $url = $this->postJson(route('wardrobes.store'), $data)->assertOk()->json('url');
+            $this->get($url)->assertViewHas('settings', $data['settings']);
+            $this->get($url)->assertSee('id="lower-doors"', false)->assertSee('id="upper-doors"', false);
+            $group = &$data['settings']['sections'][0][$side];
+            $group['doorCount'] = 3;
+            $this->patchJson($url, $data)->assertOk();
+            $this->get($url)->assertViewHas('settings', $data['settings']);
+            $group['mirrors'][2]['width']++;
+            $this->patchJson($url, $data)->assertUnprocessable()->assertJsonValidationErrors("settings.sections.0.$side.mirrors.2");
+            $group['mirrors'] = [];
+            foreach ([1, 2, 4, 12] as $choice) {
+                $group['doorCount'] = $choice;
+                $this->patchJson($url, $data)->assertOk();
+            }
+            foreach ([0, 13, 1.5, 'invalid'] as $choice) {
+                $group['doorCount'] = $choice;
+                $this->patchJson($url, $data)->assertUnprocessable();
+            }
+            unset($group);
+        }
+    }
+
     public function test_invalid_shelf_levels_are_rejected(): void
     {
         $this->actingAs(User::factory()->create());

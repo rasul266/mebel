@@ -5,9 +5,9 @@
     <nav aria-label="Главное меню">
         <a @class(['active'=>request()->routeIs('orders.*')]) href="{{ route('orders.index') }}">@include('layouts.icon',['icon'=>'orders'])Заказы</a>
         <details open>
-            <summary @class(['current'=>request()->routeIs('wardrobes.*')])>@include('layouts.icon',['icon'=>'cube'])Конструктор @include('layouts.icon',['icon'=>'arrow'])</summary>
-            @foreach(['create'=>'Распашной шкаф','index'=>'Мои проекты','catalog'=>'Каталог'] as $key=>$label)
-                <a @class(['active'=>request()->routeIs('wardrobes.'.$key) || ($key==='create' && request()->routeIs('wardrobes.edit'))]) href="{{ route('wardrobes.'.$key) }}">{{ $label }}</a>
+            <summary @class(['current'=>request()->routeIs('wardrobes.*','shelves.*')])>@include('layouts.icon',['icon'=>'cube'])Конструктор @include('layouts.icon',['icon'=>'arrow'])</summary>
+            @foreach(['wardrobes.create'=>'Распашной шкаф','shelves.create'=>'Полки','wardrobes.index'=>'Мои проекты','wardrobes.catalog'=>'Каталог'] as $key=>$label)
+                <a @class(['active'=>request()->routeIs($key, str_replace('.create','.edit',$key))]) href="{{ route($key) }}">{{ $label }}</a>
             @endforeach
         </details>
     </nav>

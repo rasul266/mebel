@@ -30,6 +30,8 @@
 .crm .card{border-radius:14px;border-color:var(--line)}
 .linked-projects{margin-bottom:20px;padding:20px 26px}
 .linked-projects .section-title{margin:0 0 6px}
+.linked-projects .section-title,.project-links{display:flex;flex-wrap:wrap;gap:12px}
+.linked-projects .section-title h2{margin-right:auto}
 .linked-projects .order-row{overflow-wrap:anywhere;padding:10px 0}
 .catalog{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(345px,100%),1fr));gap:20px}
 .catalog h2{font-size:20px}

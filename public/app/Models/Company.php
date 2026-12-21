@@ -24,8 +24,18 @@ class Company extends Model
         return $this->hasMany(Order::class);
     }
 
-    public function wardrobes(): Builder
+    public function projects(): Builder
     {
         return DB::table('wardrobe_projects')->where('company_id', $this->id);
+    }
+
+    public function wardrobes(): Builder
+    {
+        return $this->projects()->whereNull('settings->kind');
+    }
+
+    public function shelves(): Builder
+    {
+        return $this->projects()->where('settings->kind', 'shelves');
     }
 }

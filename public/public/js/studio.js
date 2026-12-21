@@ -1,17 +1,18 @@
+import {bindProject,table} from './project.js'
 import {defaults,buildModel,suggestSplit,estimate,sectionDefaults,setOpening,insertShelf,shelfRanges,shelfForGap,mirrorForDoor,drawerHeights,drawerSpan,blockMovement} from './wardrobe-model.js'
 import {paint} from './wardrobe-view.js'
 
 const byId=id=>document.getElementById(id)
-const {catalog,store,settings,update}=window.wardrobeData
+const {catalog,settings}=window.wardrobeData
 const config=settings || structuredClone(defaults)
 for(const key of ['width','height','depth','thickness','markup']) config[key]=Number(config[key])
 config.sections=config.sections.map(sectionDefaults)
 const canvas=byId('preview')
-const showAllDoors=config.sections.length===1 || config.sections.some(s=>s.doorSplits.length || s.mirror || s.extraBlocks.length || s.drawerBase || (s.innerDrawers && s.drawers))
+const showAllDoors=config.sections.length===1 || config.sections.some(s=>s.upper || s.lower || s.doorSplits.length || s.mirror || s.extraBlocks.length || s.drawerBase || (s.innerDrawers && s.drawers))
 const view={mode:'3d',facades:showAllDoors?'all':'part',sizes:true,zoom:1,yaw:.32,pitch:.16, motion:new Map(), hits:[]}
 const rubles=n=>n.toLocaleString('ru-RU')+' ₽'
 const num=n=>n.toLocaleString('ru-RU',{maximumFractionDigits:3})
-let selected=0,model,quote,updateUrl=update,dirty=false,toastTimer
+let selected=0,model,quote,dirty=false
 let saved=JSON.stringify(config)
 const controls=['width','height','depth','markup','handle','hinge']
 const invalidFields = () => ['width','height','depth','opening','pitch','rail-height']
@@ -146,18 +147,25 @@ byId('dimensions').onclick=()=>{
 }
 
 const section=()=>config.sections[selected]
-let selectedLeaf=0
+let selectedLeaf=0,mirrorSide=null
 function mirrorTargets() {
-    return model.bays.flatMap((b,i)=>b.doors.map((d,j)=>({
-        i,j,mirror:d.mirror,doorHeight:d.height,doorWidth:b.doorWidth,hingeLeft:b.hingeLeft
+    const upper=model.bays.flatMap((b,i)=>b.doors.map((d,j)=>({
+        i,j,side:null,mirror:d.mirror,doorHeight:d.height,doorWidth:b.doorWidth,hingeLeft:b.hingeLeft
     })))
+    const lower=model.shared.flatMap(g=>g.doors.map((d,j)=>({
+        i:g.start,j,side:g.upper?'upper':'lower',mirror:d.mirror,doorHeight:d.height,doorWidth:d.doorWidth,hingeLeft:d.hingeLeft
+    })))
+    return [...upper,...lower]
 }
-function setMirror(value,i=selected,j=selectedLeaf) {
+function setMirror(value,i=selected,j=selectedLeaf,side=mirrorSide) {
     const b=config.sections[i]
-    if(j) b.extraMirrors[j-1]=value
+    if(side) {
+        b[side].mirrors??=[]
+        b[side].mirrors[j]=value
+    } else if(j) b.extraMirrors[j-1]=value
     else b.mirror=value
 }
-const activeMirror=()=>selectedLeaf?section().extraMirrors[selectedLeaf-1]:section().mirror
+const activeMirror=()=>mirrorSide?section()[mirrorSide].mirrors[selectedLeaf]:selectedLeaf?section().extraMirrors[selectedLeaf-1]:section().mirror
 const fullMirror=()=>({width:null,height:null,left:null,top:null})
 function updateMirrors() {
     view.facades='all'
@@ -171,6 +179,7 @@ byId('mirror-doors').onclick=e=>{
     const target=mirrorTargets()[index]
     selected=target.i
     selectedLeaf=target.j
+    mirrorSide=target.side
     view.activeShelf=null
     updateMirrors()
     byId('mirror-doors').children[index].focus({preventScroll:true})
@@ -180,11 +189,11 @@ byId('mirror-enabled').onchange=e=>{
     updateMirrors()
 }
 byId('mirror-all').onclick=()=>{
-    for(const {i,j,mirror} of mirrorTargets()) if(!mirror) setMirror(fullMirror(),i,j)
+    for(const {i,j,mirror,side} of mirrorTargets()) if(!mirror) setMirror(fullMirror(),i,j,side)
     updateMirrors()
 }
 byId('mirror-clear').onclick=()=>{
-    for(const b of config.sections) { b.mirror=null; b.extraMirrors=[] }
+    for(const b of config.sections) { b.mirror=null; b.extraMirrors=[]; if(b.lower) delete b.lower.mirrors; if(b.upper) delete b.upper.mirrors }
     updateMirrors()
 }
 byId('mirror-full').onclick=()=>{
@@ -197,7 +206,7 @@ byId('mirror-center').onclick=()=>{
 }
 byId('mirror-copy').onclick=()=>{
     const settings=activeMirror()
-    for(const {i,j} of mirrorTargets()) setMirror({...settings},i,j)
+    for(const {i,j,side} of mirrorTargets()) setMirror({...settings},i,j,side)
     updateMirrors()
     byId('mirror-copy-note').textContent='Настройки применены ко всем дверям.'
 }
@@ -211,8 +220,10 @@ for(const key of mirrorKeys) {
 }
 function renderMirrors() {
     const bays=mirrorTargets()
-    selectedLeaf=Math.min(selectedLeaf,model.bays[selected].doors.length-1)
-    const index=bays.findIndex(b=>b.i===selected && b.j===selectedLeaf)
+    if(mirrorSide && section()[mirrorSide]?.type!=='doors') mirrorSide=null
+    const targetCount=bays.filter(b=>b.i===selected && b.side===mirrorSide).length
+    selectedLeaf=Math.min(selectedLeaf,targetCount-1)
+    const index=bays.findIndex(b=>b.i===selected && b.j===selectedLeaf && b.side===mirrorSide)
     const {mirror,doorWidth,doorHeight}=bays[index]
     const count=bays.filter(b=>b.mirror).length
     byId('mirror-count').textContent=count+' из '+bays.length
@@ -225,7 +236,7 @@ function renderMirrors() {
             '<svg viewBox="0 0 30 50" aria-hidden="true"><rect x="3" y="2" width="24" height="46" fill="#ede7de" stroke="#88867f"/>'+glass+
             '<path d="M'+(bay.hingeLeft?24:6)+' 22v7" stroke="#28493d" stroke-width="2"/></svg>№ '+(i+1)+'</button>'
     }).join('')
-    byId('mirror-label').textContent='Зеркало на двери '+(index+1)+' · секция '+(selected+1)
+    byId('mirror-label').textContent='Зеркало на двери '+(index+1)+(mirrorSide==='upper'?' · антресоль':mirrorSide?' · общий низ':' · секция '+(selected+1))
     byId('mirror-door-size').textContent='Фасад '+doorWidth+' × '+doorHeight+' мм'
     byId('mirror-enabled').checked=!!mirror
     byId('mirror-options').hidden=!mirror
@@ -248,6 +259,7 @@ function renderMirrors() {
 const removed=[]
 function resizeSections(delta) {
     const list=config.sections
+    if(delta<0 && joined(list.length-1)) return
     if(delta<0) removed.push(list.pop())
     else list.push(removed.pop()||sectionDefaults())
     if(list.every(b=>b.width!=null)) list.at(-1).width=null
@@ -264,7 +276,7 @@ byId('bays').onclick=e=>{
     if(!button) return
     selected=Number(button.dataset.value)
     view.activeShelf=null
-    showDoors(section().doorSplits.length?'all':'none')
+    showDoors(section().doorSplits.length || joined(selected)?'all':'none')
     refresh()
     byId('bays').children[selected].focus({preventScroll:true})
     if(!byId('shelf-panel').hidden) revealShelves()
@@ -493,8 +505,8 @@ byId('block-add').onclick=()=>{
     const occupied=bay.barriers.map(g=>[g.top,g.bottom])
     if(b.shelfHeights) occupied.push(...bay.positions.map(y=>[y,y+model.t]))
     if(bay.rodY) occupied.push([bay.rodY-13,bay.rodY+13])
-    let start=model.t,best=null
-    for(const [a,end] of [...occupied.sort(([x],[y])=>x-y),[model.bottom,model.bottom]]) {
+    let start=bay.ceiling,best=null
+    for(const [a,end] of [...occupied.sort(([x],[y])=>x-y),[bay.floor,bay.floor]]) {
         const space=a-start-2*model.t
         if(!best || space>best.space) best={space,start}
         start=end
@@ -543,8 +555,8 @@ function renderDrawers(b,active,valid) {
         if(document.activeElement!==field) field.value=value
     })
     const base=byId('drawer-base'),slider=byId('drawer-slider')
-    const min=80+config.thickness
-    const max=Math.max(min,config.height-drawerSpan(b)-3*config.thickness)
+    const min=sectionFloor()
+    const max=Math.max(min,sectionCeiling()-drawerSpan(b)-2*config.thickness)
     base.min=slider.min=min
     base.max=slider.max=max
     slider.value=b.drawerBase??min
@@ -555,7 +567,7 @@ function renderDrawers(b,active,valid) {
         if(document.activeElement!==field) field.value=field.disabled?'':activeGroup()[side]
     }
     byId('drawer-info').textContent='От пола до низа блока, '+min+'–'+max+' мм.'+
-        (valid && b.drawers?' Верх блока — '+(model.h-active.blocks.find(g=>g.id===blockIndex()).top)+' мм. От дна шкафа до блока — '+((b.drawerBase??min)-min)+' мм.':'')
+        (valid && b.drawers?' Верх блока — '+(model.h-active.blocks.find(g=>g.id===blockIndex()).top)+' мм. От дна секции до блока — '+((b.drawerBase??min)-min)+' мм.':'')
 }
 choose('drawer-mode',mode=>{
     currentBlock().innerDrawers=mode==='inner'
@@ -622,6 +634,106 @@ function renderSplits(bay,valid) {
         (valid?'Высота дверец сверху вниз — '+bay.doors.map(d=>d.height).join(' / ')+' мм.':'')
 }
 
+const sharedNames={drawers:'Общие ящики',open:'Открытая ниша'}
+function sharedStart(index,side) {
+    return config.sections.findIndex((b,i)=>b[side] && i<=index && index<i+b[side].span)
+}
+function joined(index) {
+    return sharedStart(index,'upper')>=0 || sharedStart(index,'lower')>=0
+}
+function sectionFloor() {
+    const group=config.sections[sharedStart(selected,'lower')]?.lower
+    return group?group.level+config.thickness/2:80+config.thickness
+}
+function sectionCeiling() {
+    const group=config.sections[sharedStart(selected,'upper')]?.upper
+    return config.height-(group?group.level+2*config.thickness:config.thickness)
+}
+function changeShared() {
+    view.motion.clear()
+    if(view.mode==='3d') view.facades='all'
+    view.activeShelf=null
+    refresh()
+}
+for(const side of ['upper','lower']) {
+    const start=()=>sharedStart(selected,side)
+    const group=()=>config.sections[start()][side]
+    byId(side+'-toggle').onclick=()=>{
+        if(start()>=0) config.sections[start()][side]=null
+        else {
+            const first=selected+1<config.sections.length && sharedStart(selected+1,side)<0?selected:selected-1
+            config.sections[first][side]=side==='upper'
+                ?{span:2,type:'doors',doorCount:'auto',level:Math.min(400,Math.round(config.height/4)),count:0}
+                :{span:2,type:'drawers',doorCount:'auto',level:Math.min(600,Math.round(config.height/3)),count:2}
+        }
+        changeShared()
+    }
+    byId(side+'-type').onchange=e=>{
+        const g=group()
+        g.type=e.target.value
+        if(side==='lower') g.count=g.type==='drawers'?2:1
+        changeShared()
+    }
+    byId(side+'-span').onchange=e=>{
+        const first=start()
+        group().span=Number(e.target.value)
+        selected=first
+        changeShared()
+    }
+    for(const key of ['level','count']) byId(side+'-'+key).oninput=e=>{
+        group()[key]=e.target.valueAsNumber
+        changeShared()
+    }
+    byId(side+'-doors').onchange=e=>{
+        const choice=e.target.value
+        if(choice==='equal') delete group().doorCount
+        else group().doorCount=choice==='auto'?choice:Number(choice)
+        view.facades='all'
+        changeShared()
+    }
+}
+function renderShared(side,valid) {
+    const fieldById=id=>byId(side+'-'+id)
+    const list=config.sections,start=sharedStart(selected,side)
+    const group=list[start]?.[side]
+    const upper=side==='upper'
+    const canJoin=[selected-1,selected+1].some(i=>list[i] && sharedStart(i,side)<0)
+    fieldById('panel').hidden=list.length<2
+    fieldById('fields').hidden=!group
+    const toggle=fieldById('toggle'),note=fieldById('note')
+    toggle.textContent=group?'Разъединить':upper?'Объединить сверху':'Объединить снизу'
+    toggle.disabled=!group && !canJoin
+    note.textContent=canJoin?(upper?'Антресоль без вертикальных перегородок.':'Объедините соседние секции под одной полкой.'):'Соседние секции уже объединены.'
+    if(!group) return
+    const span=fieldById('span')
+    span.replaceChildren()
+    for(let i=start+1;i<list.length && !list[i][side];i++) span.add(new Option((start+1)+'–'+(i+1),i-start+1))
+    span.value=group.span
+    const drawers=group.type==='drawers'
+    fieldById('type').value=group.type
+    fieldById('label').textContent=drawers?'Ящики, шт.':'Полки, шт.'
+    const count=fieldById('count')
+    count.min=drawers?1:0
+    count.max=drawers?12:8
+    for(const key of ['level','count']) {
+        const field=fieldById(key)
+        if(field!==document.activeElement) field.value=Number.isFinite(group[key])?group[key]:''
+    }
+    const g=valid?model.bays[selected][side]:null
+    const info=fieldById('door-info')
+    fieldById('door-row').hidden=info.hidden=group.type!=='doors'
+    fieldById('doors').value=group.doorCount??'equal'
+    if(g && g.doors.length) {
+        const widths=g.doors.map(d=>d.doorWidth)
+        const hint=group.doorCount==null?'Две равные дверцы.':
+            widths.length===group.span?'Стыки совпадают с фасадами '+(upper?'снизу.':'сверху.'):
+            widths.length>group.span?'Стыки по границам секций и внутри них.':
+            widths.length===1?'Одна дверца на весь проём.':'Стыки по границам групп секций.'
+        info.textContent=hint+' Ширина слева направо — '+widths.join(' / ')+' мм.'
+    } else info.textContent=''
+    note.textContent=(g?'Общий проём '+g.width+' × '+g.clear+' мм. Стык от пола '+g.level+' мм. ':'')+
+        (upper?'Высота от верха полки до низа крышки.':'Стык по центру общей полки.')
+}
 function renderBays(valid) {
     const list=config.sections
     const current=section()
@@ -638,7 +750,10 @@ function renderBays(valid) {
     }).join('')
     buttons.scrollLeft=offset
     byId('count').value=list.length
-    byId('remove-bay').disabled=list.length===1
+    renderShared('upper',valid)
+    renderShared('lower',valid)
+    byId('remove-bay').disabled=list.length===1 || joined(list.length-1)
+    byId('remove-bay').title=joined(list.length-1)?'Сначала разъедините общие отделения последней секции.':''
     byId('add-bay').disabled=list.length>=12
     byId('opening').disabled=list.length===1
     byId('auto-width').disabled=list.length===1
@@ -658,7 +773,7 @@ function renderBays(valid) {
     byId('block-remove').hidden=!many
     byId('block-note').textContent=many?'Размеры и количество относятся к выбранному блоку.':''
     byId('block-list').innerHTML=[current,...current.extraBlocks].map((g,j)=>
-        '<button data-value="'+j+'" aria-pressed="'+(j===blockIndex())+'">Блок '+(j+1)+'<small>'+(g.innerDrawers?'За дверью':'Снаружи')+' · '+g.drawers+' шт. · '+(g.drawerBase??80+config.thickness)+' мм</small></button>').join('')
+        '<button data-value="'+j+'" aria-pressed="'+(j===blockIndex())+'">Блок '+(j+1)+'<small>'+(g.innerDrawers?'За дверью':'Снаружи')+' · '+g.drawers+' шт. · '+(g.drawerBase??sectionFloor())+' мм</small></button>').join('')
     byId('drawers').value=group.drawers
     byId('drawer-placement').hidden=!current.drawers
     pressed('drawer-mode',group.innerDrawers?'inner':'outer')
@@ -669,8 +784,8 @@ function renderBays(valid) {
     renderDrawers(group,active,valid)
     byId('rail-row').hidden=byId('rail-height').disabled=!current.rail
     const slider=byId('rod-slider')
-    slider.min=80+config.thickness+13+(current.drawers && !active?.block?drawerSpan(current)+config.thickness:0)
-    slider.max=config.height-config.thickness-13
+    slider.min=sectionFloor()+13+(current.drawers && !active?.block?drawerSpan(current)+config.thickness:0)
+    slider.max=sectionCeiling()-13
     byId('rail-height').value=slider.value=current.railHeight??(active?.rodY?model.h-active.rodY:slider.max)
     const lastAuto=list.length>1 && current.width==null && list.filter(s=>s.width==null).length===1
     byId('bay-note').textContent=list.length===1?'Ширина внутри корпуса.':lastAuto?
@@ -702,6 +817,12 @@ function refresh(editedShelf) {
     updateMotionControls()
     if(error) return
     const issues=[]
+    for(const g of model.shared) {
+        const name=g.upper?'Антресоль':'Общий низ'
+        if(g.doors.length>2) issues.push(name+' без перегородок. Для средних дверей предусмотрите опоры петель или специальную фурнитуру. В смете учтены только обычные петли.')
+        if(g.doors.some(d=>d.doorWidth>650 || d.doorWidth<280)) issues.push(name+'. Проверьте ширину дверей и допустимую нагрузку на петли.')
+        if(g.width>900) issues.push('Общий пролёт '+g.width+' мм. Проверьте прогиб полки и опору под перегородками.'+(g.drawers.length?' Уточните допустимую ширину и нагрузку направляющих.':''))
+    }
     if(model.bays.some(b=>b.innerDrawers)) issues.push('Внутренние ящики утоплены на 40 мм. Проверьте зазор под петли и ручки по выбранной фурнитуре.')
     if(mirrorTargets().some(b=>b.mirror)) issues.push('Проверьте крепление зеркал, отверстия под ручки и подбор петель с учётом массы зеркал.')
     model.bays.forEach((bay,i)=>{
@@ -730,7 +851,7 @@ byId('plus').onclick=()=>{view.zoom=Math.min(1.6,view.zoom+.1);draw()}
 byId('minus').onclick=()=>{view.zoom=Math.max(.6,view.zoom-.1);draw()}
 
 const isOpen=key=>view.motion.get(key)?.target===1
-const allOpen=(bays=model.bays)=>bays.every(b=>b.doors.every(d=>isOpen(d.key)))
+const allOpen=(bays=model.units)=>bays.every(b=>b.doors.every(d=>isOpen(d.key)))
 function updateMotionControls() {
     byId('swing').querySelector('span').textContent=allOpen()?'Закрыть дверцы':'Открыть дверцы'
     const bay=model.bays[selected]
@@ -754,7 +875,7 @@ function movePart(key,open=!isOpen(key)) {
     pressed('view','3d')
     const door=key.startsWith('door')
     const index=Number(key.slice(door?4:3).split('-')[0])
-    const bay=model.bays[index]
+    const bay=model.units[index]
     const drawer=door?null:bay.drawers[Number(key.split('-')[1])]
     if(door || (drawer.inner && open)){
         view.facades='all'
@@ -782,7 +903,7 @@ function movePart(key,open=!isOpen(key)) {
 }
 byId('swing').onclick=()=>{
     const open=!allOpen()
-    model.bays.flatMap(b=>b.doors).forEach(d=>movePart(d.key,open))
+    model.units.flatMap(b=>b.doors).forEach(d=>movePart(d.key,open))
 }
 byId('one-door').onclick=() => {
     const bay=model.bays[selected]
@@ -903,10 +1024,6 @@ canvas.onkeydown=e=>{
     rotate(view.yaw+({ArrowLeft:-.1,ArrowRight:.1}[e.key]||0),view.pitch+({ArrowUp:.1,ArrowDown:-.1}[e.key]||0))
 }
 
-function table(columns,rows) {
-    return '<div class="scroll-table"><table><thead><tr>'+columns.map(c=>'<th>'+c+'</th>').join('')+'</tr></thead><tbody>'+
-        rows.map(row=>'<tr>'+row.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'
-}
 function report(type) {
     const details=type==='details'
     byId('report-title').textContent=details?'Деталировка шкафа':'Предварительная смета'
@@ -921,11 +1038,15 @@ function report(type) {
         b.blocks.map(g=>'<br>Блок '+(g.id+1)+(g.inner?' за дверью':' снаружи')+' · направляющие '+b.drawers[g.first].length+' мм · высоты фасадов сверху вниз '+g.fronts.join(' / ')+' мм'+
         ' · низ блока от пола '+g.base+' мм'+
         (g.raised?' · проёмы над и под блоком '+g.above+' / '+g.below+' мм':'')).join(''):''))
+    for(const g of model.shared) rods.push((g.upper?'Антресоль секций ':'Общий низ секций ')+(g.start+1)+'–'+(g.last+1)+' · '+(g.doors.length?'дверей '+g.doors.length+' · ширина слева направо '+g.doors.map(d=>d.doorWidth).join(' / ')+' мм':sharedNames[g.type])+
+        ' · проём '+g.width+' × '+g.clear+' мм · стык от пола '+g.level+' мм'+
+        (g.positions.length?' · верх полок от пола '+g.positions.map(y=>model.h-y).join(' / ')+' мм':'')+
+        (g.drawers.length?' · ящиков '+g.count+' · направляющие '+g.drawers[0].length+' мм':''))
     const shelfList=model.bays.flatMap((b,i)=>{
         const positions=[...b.positions,...b.dividers.map(d=>d.top)].sort((a,b)=>a-b)
         if(!positions.length) return []
         const heights=positions.map(y=>(model.h-y)+(b.dividers.some(d=>d.top===y)?' (стык)':''))
-        const gaps=positions.map((y,j)=>y-Math.max(j?positions[j-1]+model.t:model.t,...b.blocks.filter(g=>g.bottom<=y).map(g=>g.bottom)))
+        const gaps=positions.map((y,j)=>y-Math.max(j?positions[j-1]+model.t:b.ceiling,...b.blocks.filter(g=>g.bottom<=y).map(g=>g.bottom)))
         const start=positions.at(-1)+model.t
         gaps.push(Math.min(b.floor,...b.blocks.filter(g=>g.top>=start).map(g=>g.top))-start)
         return [[i+1,heights.join(' / '),gaps.join(' / ')]]
@@ -933,7 +1054,7 @@ function report(type) {
     const mirrors=mirrorTargets().flatMap(({mirror:m},i)=>m?.fits?[[i+1,m.width+' × '+m.height,m.left,m.top]]:[])
     const glass=mirrors.length?'<h3>Накладные зеркала 4 мм</h3>'+
         table(['Дверь','Ш × В, мм','Слева, мм','Сверху, мм'],mirrors)+
-        '<p class="note">Двери по секциям слева направо, внутри секции сверху вниз. Отступы от краёв фасада при виде спереди.</p>':''
+        '<p class="note">Сначала двери секций слева направо и сверху вниз, затем двери общего низа и антресолей. Отступы от краёв фасада при виде спереди.</p>':''
     const levels=shelfList.length?
         '<h3>Расположение полок</h3>'+table(['Секция','Верх от пола, мм','Проёмы, мм'],shelfList)+
         '<p class="note">Значения идут сверху вниз. Проёмы измерены между плитами без учёта штанги.</p>':''
@@ -945,46 +1066,6 @@ function report(type) {
     byId('report-body').innerHTML=result+(details?glass+levels:'')+'<p class="note">'+byId('warning').textContent+'</p>'
     if(!byId('report').open) byId('report').showModal()
 }
-byId('print').onclick=()=>window.print()
-for(const id of ['details','estimate']) byId(id).onclick=()=>report(id)
-for(const close of document.querySelectorAll('.close')) close.onclick=()=>close.closest('dialog').close()
-byId('save').onclick=()=>{
-    byId('save-error').textContent=''
-    byId('copy').hidden=!updateUrl
-    byId('save-dialog').showModal()
-}
-byId('project-form').onsubmit=async e=>{
-    e.preventDefault()
-    const create=!updateUrl||e.submitter===byId('copy')
-    const buttons=e.target.querySelectorAll('button')
-    buttons.forEach(b=>b.disabled=true)
-    const title=byId('title').value.trim()
-    try {
-        const response=await fetch(create?store:updateUrl,{
-            method:create?'POST':'PATCH',
-            headers:{'X-CSRF-TOKEN':document.querySelector('[name="csrf-token"]').content,'Content-Type':'application/json','Accept':'application/json'},
-            body:JSON.stringify({order_id:byId('order').value||null,title,settings:config})
-        })
-        if(!response.ok) {
-            byId('save-error').textContent=response.status===422?(await response.json()).message:'Не удалось сохранить. Проверьте доступ к CRM и повторите попытку.'
-            return
-        }
-        updateUrl=(await response.json()).url
-        history.replaceState(null,'',updateUrl)
-        byId('project-name').textContent=title
-        byId('save-dialog').close()
-        saved=JSON.stringify(config)
-        dirty=false
-        byId('toast').textContent='Проект сохранён в «Мои проекты»'
-        byId('toast').hidden=false
-        clearTimeout(toastTimer)
-        toastTimer=setTimeout(()=>byId('toast').hidden=true,2800)
-    } catch {
-        byId('save-error').textContent='Нет связи с CRM. Повторите сохранение.'
-    } finally {buttons.forEach(b=>b.disabled=false)}
-}
-window.addEventListener('beforeunload',event=>{
-    if(dirty){event.preventDefault();event.returnValue=true}
-})
+bindProject(window.wardrobeData,config,()=>dirty,()=>{saved=JSON.stringify(config);dirty=false},report)
 pressed('facades',view.facades)
 refresh()

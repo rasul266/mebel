@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { paint } from '../../public/js/wardrobe-view.js'
 import assert from 'node:assert/strict'
 import { buildModel, suggestSplit, defaults, estimate, openingWidths, sectionDefaults, setOpening, insertShelf, shelfRanges, shelfForGap, blockMovement } from '../../public/js/wardrobe-model.js'
 
@@ -377,4 +378,212 @@ test('fixed joint shelves constrain the rod, drawer travel and new shelves',()=>
     assert.equal(bay.blocks[0].above,1692-472)
     assert.equal(blockMovement(bay,bay.blocks[0],2100,16).clamp(1800),1300)
     assert.ok(insertShelf(bay,2100,16)[0]<=1692)
+})
+
+test('shared base spans adjacent openings and shortens only the divider above it',()=>{
+    const lower={type:'drawers',span:2,level:600,count:2}
+    const sections=[{...defaults.sections[0],lower,width:450},...defaults.sections.slice(1)]
+    const build=()=>buildModel({...defaults,sections})
+    const m=build(),g=m.lowers[0]
+    assert.equal(g.width,450+m.bays[1].width+16)
+    assert.equal(g.clear,496)
+    assert.equal(m.bays[0].blocks[0].base,608)
+    assert.equal(m.bays[2].floor,2004)
+    assert.deepEqual(m.parts.filter(p=>p.name==='Перегородка').map(p=>p.length),[1476,1988])
+    assert.equal(g.drawers[0].boxWidth,g.width-26)
+    assert.equal(g.drawers[1].y+g.drawers[1].height,2018)
+    assert.equal(m.hardware.slides,4)
+    lower.type='doors'
+    const doors=build().lowers[0]
+    assert.equal(doors.doors.length,2)
+    assert.equal(doors.doors[1].doorX+doors.doors[1].doorWidth,m.bays[2].doorX-2)
+    assert.deepEqual(doors.doors.map(d=>d.hingeLeft),[true,false])
+    assert.equal(doors.positions.length,2)
+    lower.type='open'
+    lower.span=3
+    assert.equal(build().lowers[0].width,1468)
+    assert.equal(build().lowers[0].doors.length,0)
+    sections[0].lower=null
+    assert.equal(build().bays[0].blocks[0].base,96)
+})
+
+test('independent groups reject overlapping, out-of-bounds and conflicting interiors',()=>{
+    const group={span:2,type:'open',level:580,count:1}
+    const sections=Array.from({length:4},()=>({shelves:0,rail:false}))
+    const build=()=>buildModel({...defaults,sections})
+    sections[0].lower=group
+    sections[2].lower={...group,level:680}
+    assert.deepEqual(build().bays.map(b=>b.floor),[1512,1512,1412,1412])
+    for(const lower of [{...group,span:3},{...group,level:100},{...group,type:'drawers',count:10}]) {
+        sections[0].lower=lower
+        assert.throws(build,RangeError)
+    }
+    sections[0].lower=group
+    sections[1].shelves=1
+    sections[1].shelfHeights=[590]
+    assert.throws(build,RangeError)
+})
+
+
+test('lower drawer slides, mirrors and independent 3D hit regions',()=>{
+    const item={name:'Item',price:100,color:'#abcdef'}
+    const catalog={boards:{oak:item,cashmere:item},handles:{black:item},hinges:{soft:item},
+        items:{back:item,edge:item,screw:item,slides:item,mirror:{...item,name:'Glass'}}}
+    const lower={type:'drawers',span:2,count:2,level:600}
+    const settings={...defaults,sections:[{rail:false,shelves:0,lower},{rail:false,shelves:0}]}
+    const model=buildModel(settings)
+    assert.equal(estimate(model,settings,catalog).lines.find(l=>l.unit==='пар').quantity,2)
+    lower.type='doors'
+    lower.count=0
+    lower.mirrors=[null,{width:300,height:400}]
+    const doors=buildModel(settings)
+    assert.equal(estimate(doors,settings,catalog).lines.find(l=>l.name==='Glass').quantity,0.12)
+    const ctx=new Proxy({measureText:()=>({width:30}),createLinearGradient:()=>({addColorStop(){}})},{
+        get:(target,key)=>target[key]??(()=>{})
+    })
+    const canvas={clientWidth:700,clientHeight:500,getContext:()=>ctx}
+    const view={mode:'3d',facades:'all',sizes:true,zoom:1,yaw:.32,pitch:.16,motion:new Map()}
+    const prev=globalThis.window
+    globalThis.window={devicePixelRatio:1}
+    try {
+        for(const [m,key] of [[model,'box2-'],[doors,'door2-']]) {
+            view.motion.set(key+'0',{value:1})
+            paint(canvas,m,settings,catalog,view)
+            for(const i of [0,1]) assert.ok(view.hits.some(hit=>hit.key===key+i))
+            assert.ok(view.hits.every(hit=>hit.polygon.flat().every(Number.isFinite)))
+        }
+        view.mode='front'
+        view.facades='none'
+        paint(canvas,doors,settings,catalog,view)
+        assert.equal(view.hits.length,0)
+        lower.doorCount=4
+        settings.sections[0].upper={type:'doors',span:2,count:0,level:400,doorCount:3}
+        const both=buildModel(settings)
+        paint(canvas,both,settings,catalog,view)
+        view.mode='3d'
+        view.facades='all'
+        view.motion.set('door3-0',{value:1})
+        paint(canvas,both,settings,catalog,view)
+        for(const key of ['door2-0','door2-1','door2-2','door2-3','door3-0','door3-1','door3-2']) assert.ok(view.hits.some(hit=>hit.key===key))
+        assert.ok(view.hits.every(hit=>hit.polygon.flat().every(Number.isFinite)))
+    } finally {
+        if(prev===undefined) delete globalThis.window
+        else globalThis.window=prev
+    }
+})
+
+test('one continuous mezzanine above three unequal sections with a shared bottom under two',()=>{
+    const upper={span:3,type:'doors',level:400,count:0,mirrors:[{height:421}]}
+    const lower={span:2,type:'open',level:600,count:1}
+    const sections=[{upper,lower,shelves:2,rail:false,width:450},{shelves:1,rail:true},{shelves:0,rail:false}]
+    const build=()=>buildModel({...defaults,sections})
+    const m=build(),g=m.uppers[0]
+    assert.equal(g.width,1468)
+    assert.equal(g.top-16,400)
+    assert.equal(g.level,1676)
+    assert.equal(g.doors[0].mirror.fits,true)
+    assert.equal(g.doors[0].height,421)
+    assert.equal(g.doors[0].y+g.doors[0].height+2,m.bays[0].doors[0].y)
+    assert.equal(m.parts.find(p=>p.name==='Дно антресоли').length,1468)
+    assert.deepEqual(m.parts.filter(p=>p.name==='Перегородка').map(p=>p.length),[1060,1572])
+    for(const bay of m.bays) {
+        assert.equal(bay.ceiling,432)
+        assert.ok(bay.positions.every(y=>y>=432))
+        assert.equal(bay.gapStarts[0],432)
+    }
+    upper.level=500
+    upper.type='open'
+    upper.count=1
+    upper.span=2
+    const resized=build()
+    assert.equal(resized.uppers[0].positions[0],258)
+    assert.equal(resized.uppers[0].doors.length,0)
+    assert.deepEqual(resized.bays.map(b=>b.ceiling),[532,532,16])
+    assert.equal(resized.bays[2].doors[0].y,2)
+    delete sections[0].upper
+    assert.deepEqual(build().bays.map(b=>b.ceiling),[16,16,16])
+})
+
+test('upper shelf limits manual shelves, rod, drawers, splits and overlapping groups',()=>{
+    const upper={span:2,type:'open',level:400,count:0}
+    const bay={rail:false,shelves:0}
+    const build=opts=>buildModel({...defaults,thickness:18,sections:[{...bay,upper},{...bay,...opts},bay]})
+    assert.equal(build({shelves:1,shelfHeights:[1664]}).bays[1].gaps[0],0)
+    for(const opts of [{shelves:1,shelfHeights:[1665]},{rail:true,railHeight:1652},{drawers:2,drawerBase:1400},
+        {doorSplits:[1800]},{upper},{lower:{...upper,level:1660}}]) assert.throws(()=>build(opts),RangeError)
+})
+
+test('mezzanine doors track actual front edges for unequal, resized and offset sections',()=>{
+    for(const thickness of [16,18]) {
+        const upper={span:3,level:400,count:0,type:'doors',doorCount:'auto',mirrors:[null,null,{height:280}]}
+        const sections=[{}, {upper,width:321}, {width:475}, {}, {}].map(s=>({shelves:0,rail:false,...s}))
+        const build=()=>buildModel({...defaults,width:2483,thickness,sections})
+        for(const count of ['auto',3]) {
+            upper.doorCount=count
+            sections[1].width+=53
+            const m=build(),g=m.uppers[0]
+            assert.deepEqual(g.doors.map(d=>[d.doorX,d.doorWidth]),m.bays.slice(1,4).map(b=>[b.doorX,b.doorWidth]))
+            assert.equal(g.doors[2].mirror.width,m.bays[3].doorWidth)
+            assert.equal(m.hardware.handles,8)
+            assert.equal(m.parts.filter(p=>p.name==='Фасад антресоли').reduce((n,p)=>n+p.count,0),3)
+        }
+        upper.span=2
+        upper.doorCount='auto'
+        assert.equal(build().uppers[0].doors.length,2)
+    }
+})
+
+test('fixed mezzanine door counts keep the outer edges, 2 mm gaps and available lower joints',()=>{
+    const upper={span:3,level:400,count:0,type:'doors'}
+    const sections=[{upper,width:350},{width:410},{}].map(s=>({shelves:0,rail:false,...s}))
+    const build=()=>buildModel({...defaults,sections})
+    const old=build()
+    assert.equal(old.uppers[0].doors[0].doorWidth,747)
+    for(let n=1;n<=12;n++) {
+        upper.doorCount=n
+        const m=build(),doors=m.uppers[0].doors
+        assert.equal(doors.length,n)
+        assert.equal(doors[0].doorX,2)
+        assert.equal(doors.at(-1).doorX+doors.at(-1).doorWidth,m.w-2)
+        for(let i=1;i<n;i++) assert.equal(doors[i].doorX-doors[i-1].doorX-doors[i-1].doorWidth,2)
+        const aligned=doors.filter(d=>m.bays.some(b=>d.doorX===b.doorX))
+        assert.equal(aligned.length,Math.min(n,3))
+        assert.equal(m.hardware.hinges,old.hardware.hinges+(n-2)*2)
+    }
+    upper.doorCount=13
+    assert.throws(build,RangeError)
+})
+
+test('shared base tracks uneven section doors independently of mezzanine and preserves legacy widths',()=>{
+    for(const thickness of [16,18]) {
+        const lower={type:'doors',level:580,span:3,count:0,mirrors:[null,null,{height:350}]}
+        const upper={type:'doors',level:400,span:3,count:0,doorCount:1}
+        const sections=[{},{lower,upper,width:411},{width:527},{},{}].map(s=>({shelves:0,rail:false,...s}))
+        const build=()=>buildModel({...defaults,width:2450,thickness,sections})
+        const legacy=build().lowers[0].doors
+        assert.equal(legacy.length,2)
+        assert.ok(Math.abs(legacy[0].doorWidth-legacy[1].doorWidth)<=1)
+        for(const count of ['auto',3]) {
+            lower.doorCount=count
+            sections[1].width+=45
+            const m=build(),doors=m.lowers[0].doors
+            assert.equal(m.uppers[0].doors.length,1)
+            assert.deepEqual(doors.map(d=>[d.doorX,d.doorWidth]),m.bays.slice(1,4).map(b=>[b.doorX,b.doorWidth]))
+            assert.equal(doors[2].mirror.width,m.bays[3].doorWidth)
+            assert.equal(m.parts.filter(p=>p.name==='Фасад общего отделения').reduce((n,p)=>n+p.count,0),3)
+            assert.equal(m.hardware.handles,9)
+        }
+        lower.doorCount='auto'
+        lower.span=2
+        assert.equal(build().lowers[0].doors.length,2)
+        lower.span=3
+        for(let n=1;n<=12;n++) {
+            lower.doorCount=n
+            const m=build(),doors=m.lowers[0].doors
+            assert.equal(doors.length,n)
+            assert.equal(doors[0].doorX,m.bays[1].doorX)
+            assert.equal(doors.at(-1).doorX+doors.at(-1).doorWidth,m.bays[4].doorX-2)
+            for(let i=1;i<n;i++) assert.equal(doors[i].doorX-doors[i-1].doorX-doors[i-1].doorWidth,2)
+        }
+    }
 })

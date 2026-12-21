@@ -30,7 +30,7 @@ class OrderController extends Controller
     {
         return view('orders.show', [
             'order' => $request->user()->company->orders()->findOrFail($order),
-            'wardrobes' => $request->user()->company->wardrobes()->where('order_id', $order)->latest('updated_at')->get(['id', 'title']),
+            'projects' => $request->user()->company->projects()->where('order_id', $order)->latest('updated_at')->get(['id', 'title', 'settings->kind as kind']),
             'stages' => OrderStage::cases(),
         ]);
     }

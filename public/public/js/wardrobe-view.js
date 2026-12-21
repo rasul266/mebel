@@ -1,30 +1,4 @@
-const stains = new Map()
-
-// A small, deterministic wood texture. The pattern stays local to the editor.
-function woodGrain(color) {
-    if (stains.has(color)) return stains.get(color)
-    const tile = document.createElement('canvas')
-    tile.width=200
-    tile.height=512
-    const ctx=tile.getContext('2d')
-    ctx.fillStyle=color
-    ctx.fillRect(0,0,200,512)
-    let seed=341
-    const random=()=> (seed=seed*16807%2147483647)/2147483647
-    for (let i=0;i<580;i++) {
-        const x=random()*200
-        ctx.strokeStyle=random()>.48?'#64361b':'#fff4d5'
-        ctx.globalAlpha=.015+random()*.085
-        ctx.lineWidth=.2+random()**5*5
-        ctx.beginPath()
-        for (let y=0;y<=512;y+=8) {
-            ctx.lineTo(x+Math.sin(y*Math.PI/128+x/40)*1.8+3*Math.sin(y*Math.PI/256+x/16)+random()*.6,y)
-        }
-        ctx.stroke()
-    }
-    stains.set(color,tile)
-    return tile
-}
+import {woodGrain} from './wood-grain.js'
 
 export function paint(canvas, model, settings, catalog, view) {
     const {w,h,d,t,plinth,bottom,bays} = model
@@ -43,8 +17,8 @@ export function paint(canvas, model, settings, catalog, view) {
     view.blockHits=[]
     view.gapHits=[]
     const progress=key=>side ? view.motion.get(key)?.value || 0 : 0
-    const extension=Math.max(0,...bays.flatMap((bay,i)=>[
-        ...bay.doors.map(leaf=>bay.doorWidth*Math.sin(progress(leaf.key)*Math.PI/2)),
+    const extension=Math.max(0,...model.units.flatMap((bay,i)=>[
+        ...bay.doors.map(leaf=>(leaf.doorWidth??bay.doorWidth)*Math.sin(progress(leaf.key)*Math.PI/2)),
         ...bay.drawers.map((r,j)=>r.length*.82*progress('box'+i+'-'+j))
     ]))
     const fullW=w*cos+(d+extension)*Math.abs(sin)
@@ -111,15 +85,15 @@ export function paint(canvas, model, settings, catalog, view) {
     const partial=view.facades==='part'
     const visibleDoor=i=>view.facades==='all'||(partial && i===bays.length-1)
     for (const bay of ordered) {
-        const {x,width:a,positions,rodY}=bay
-        const rect=(l,r,z)=>[point(l,t,z),point(r,t,z),point(r,bottom,z),point(l,bottom,z)]
+        const {x,width:a,positions,rodY,ceiling,floor:bottom}=bay
+        const rect=(l,r,z)=>[point(l,ceiling,z),point(r,ceiling,z),point(r,bottom,z),point(l,bottom,z)]
         ctx.save()
         path(rect(x,x+a,0))
         ctx.clip()
         panel(rect(x,x+a,0),board,.22)
         panel(rect(x,x+a,d),'#f4f0e9',.1)
         const inner=sin>=0?x:x+a
-        panel([point(inner,t),point(inner,t,d),point(inner,bottom,d),point(inner,bottom)],board,.18)
+        panel([point(inner,ceiling),point(inner,ceiling,d),point(inner,bottom,d),point(inner,bottom)],board,.18)
         const shadow=(y,dy)=>{
             const [sx,sy]=point(x,y)
             const gradient=ctx.createLinearGradient(sx,sy,sx,sy+dy*k)
@@ -127,7 +101,7 @@ export function paint(canvas, model, settings, catalog, view) {
             gradient.addColorStop(1,'#2d1f1600')
             panel([point(x,y),point(x+a,y),point(x+a,y+dy),point(x,y+dy)],gradient,0,false)
         }
-        shadow(t,Math.min(170,h/8))
+        shadow(ceiling,Math.min(170,h/8))
         for (const y of positions) {
             shadow(y+t,105)
             box(x,y,20,a,t,d-20,board,.02)
@@ -159,12 +133,28 @@ export function paint(canvas, model, settings, catalog, view) {
     }
     box(t,0,0,w-2*t,t,d,board)
     box(t,bottom,0,w-2*t,t,1,board)
-    for (const bay of bays.slice(1)) box(bay.x-t,t,0,t,bottom-t,1,board)
+    for (const [i,bay] of bays.entries()) {
+        if(!i) continue
+        const base=bay.lower && bays[i-1].lower===bay.lower?bay.floor:bottom
+        const head=bay.upper && bays[i-1].upper===bay.upper?bay.ceiling:t
+        box(bay.x-t,head,0,t,base-head,1,board)
+    }
+    for(const g of model.shared) {
+        const {x,width:a}=g
+        const top=g.upper?t:g.top
+        const bottom=g.upper?g.top:model.bottom
+        panel([point(x,top,d),point(x+a,top,d),point(x+a,bottom,d),point(x,bottom,d)],'#f4f0e9',.1)
+        const inner=sin>=0?x:x+a
+        panel([point(inner,top),point(inner,top,d),point(inner,bottom,d),point(inner,bottom)],board,.18)
+        box(x,bottom,0,a,t,d,board)
+        for(const y of [...g.positions].reverse()) box(x,y,20,a,t,d-20,board,.02)
+        if(!g.upper) box(x,top,0,a,t,d,board)
+    }
     for (const x of [0,w-t]) box(x,0,0,t,h,((sin>=0)===(x>0))?d:1,board)
     if (up) panel([point(0,0),point(w,0),point(w,0,d),point(0,0,d)],board,-.1)
     // Local u follows the moving leaf from hinge to handle. z is its thickness.
     function door(bay,leaf) {
-        const {doorX,doorWidth:a,hingeLeft}=bay
+        const {doorX,doorWidth:a,hingeLeft}=leaf.doorWidth?leaf:bay
         const {key,height:b,y:offset}=leaf
         const angle=progress(key)*Math.PI/2
         const c=Math.cos(angle),s=Math.sin(angle)
@@ -285,6 +275,15 @@ export function paint(canvas, model, settings, catalog, view) {
             if(!r.inner || !visibleDoor(i) || progress(r.doorKey)>0) drawer(bay,i,r,j)
         }
         if(visibleDoor(i)) for(const leaf of bay.doors) door(bay,leaf)
+    }
+    for(const [j,g] of model.shared.entries()) {
+        const index=bays.length+j
+        for(let k=g.drawers.length-1;k>=0;k--) drawer(g,index,g.drawers[k],k)
+        if(visibleDoor(g.last)) for(const leaf of g.doors) door(g,leaf)
+        if(!side && view.sizes && !visibleDoor(g.last)) {
+            dimension(point(g.x,g.top),point(g.x+g.width,g.top),0,g.upper?-17:17,g.width)
+            if(g.upper && g.clear*k>36) dimension(point(g.x,t),point(g.x,g.top),16,0,g.clear)
+        }
     }
     if(!side) {
         for(const [i,bay] of bays.entries()) {
