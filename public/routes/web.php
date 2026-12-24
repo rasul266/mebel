@@ -14,6 +14,18 @@ Route::middleware('guest')->group(function () {
 });
 
 Route::middleware('auth')->group(function () {
+    Route::prefix('constructor/kitchens')->name('kitchens.')->controller(WardrobeController::class)->group(function () {
+        Route::get('/', 'editor')->name('create');
+        Route::post('/', 'saveKitchen')->name('store');
+        Route::get('/{project}', 'editor')->whereNumber('project')->name('edit');
+        Route::patch('/{project}', 'saveKitchen')->whereNumber('project')->name('update');
+    });
+    Route::prefix('constructor/sliding')->name('sliding.')->controller(WardrobeController::class)->group(function () {
+        Route::get('/', 'editor')->name('create');
+        Route::post('/', 'saveSliding')->name('store');
+        Route::get('/{project}', 'editor')->whereNumber('project')->name('edit');
+        Route::patch('/{project}', 'saveSliding')->whereNumber('project')->name('update');
+    });
     Route::prefix('constructor/shelves')->name('shelves.')->controller(WardrobeController::class)->group(function () {
         Route::get('/', 'editor')->name('create');
         Route::post('/', 'saveShelves')->name('store');

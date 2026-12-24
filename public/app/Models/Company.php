@@ -29,6 +29,11 @@ class Company extends Model
         return DB::table('wardrobe_projects')->where('company_id', $this->id);
     }
 
+    public function kitchens(): Builder
+    {
+        return $this->projects()->where('settings->kind', 'kitchen');
+    }
+
     public function wardrobes(): Builder
     {
         return $this->projects()->whereNull('settings->kind');
@@ -37,5 +42,10 @@ class Company extends Model
     public function shelves(): Builder
     {
         return $this->projects()->where('settings->kind', 'shelves');
+    }
+
+    public function slidingWardrobes(): Builder
+    {
+        return $this->projects()->where('settings->kind', 'sliding');
     }
 }

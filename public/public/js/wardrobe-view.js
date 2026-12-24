@@ -1,16 +1,95 @@
 import {woodGrain} from './wood-grain.js'
+import {paintLights} from './wardrobe-light-view.js'
 
-export function paint(canvas, model, settings, catalog, view) {
-    const {w,h,d,t,plinth,bottom,bays} = model
+import {moduleLeaves} from './wardrobe-module.js'
+import {cornerFrame} from './wardrobe-corner.js'
+
+export function paintCorner(canvas,assembly,catalog,view) {
+    const frames=cornerFrame(assembly,view,canvas.clientWidth,canvas.clientHeight)
+    const order=view.wing==='left'?['right','left']:['left','right']
+    view.hits=[]
+    view.shelfHits=[]
+    view.blockHits=[]
+    view.gapHits=[]
+    const m=assembly.module
+    const project=([x,y],z)=>frames.left.point(assembly.left.model.w+x,assembly.left.model.h-z,-y)
+    let drawFront
+    for(const side of order) {
+        const {model,config}=assembly[side]
+        const local={...view,motion:side===view.wing?view.motion:new Map(),hits:[]}
+        const first=side===order[0]
+        const drawModule=panel=>{
+            if(!m || !first) return
+            paintModule(m,assembly.left.config,catalog,view,project,panel,false)
+            drawFront=()=>paintModule(m,assembly.left.config,catalog,view,project,panel,true)
+        }
+        paint(canvas,model,config,catalog,local,{...frames[side],first,drawModule})
+        for(const hit of local.hits) view.hits.push({...hit,side})
+    }
+    drawFront?.()
+}
+
+function paintModule(m,config,catalog,view,point,panel,front) {
+    const {w,d,b,a,h,t,plinth,outline,levels}=m
+    const body=catalog.boards[config.body],shelf=catalog.boards[config.interior]||body
+    const face=catalog.boards[m.front]
+    function upright(p,q,low,high,material,shade=0) {
+        const polygon=[point(p,low),point(q,low),point(q,high),point(p,high)]
+        panel(polygon,material,shade)
+        return polygon
+    }
+    if(front) {
+        if(view.facades!=='all') return
+        const leaves=moduleLeaves(m,view.motion.get('corner')?.value??0,view.motion.get('corner-right')?.value??0)
+        for(const {p,q,handle,fixed,second} of leaves) {
+            const length=Math.hypot(p[0]-q[0],p[1]-q[1])
+            const offset=t*(m.paired?second?-1:1:m.reverse?-1:1)/length
+            const inner=([x,y])=>[x+(q[1]-p[1])*offset,y-(q[0]-p[0])*offset]
+            panel([p,q,inner(q),inner(p)].map(v=>point(v,h-2)),face,-.1)
+            upright(q,inner(q),plinth+2,h-2,face,.15)
+            upright(p,inner(p),plinth+2,h-2,face,.15)
+            const polygon=upright(p,q,plinth+2,h-2,face,(q[1]-p[1])/Math.hypot(q[1]-p[1],q[0]-p[0])*.07)
+            if(!fixed) view.hits.push({polygon,key:second?'corner-right':'corner'})
+            if(handle) {
+                const at=distance=>q.map((v,i)=>v+(p[i]-v)*distance/length)
+                const center=(h+plinth)/2,half=Math.min(80,m.doorH/3)
+                upright(at(Math.min(44,length*.42)),at(Math.min(30,length*.28)),center-half,center+half,catalog.handles[config.handle])
+            }
+        }
+        return
+    }
+    upright([0,-d],[w,-d],0,h,body,.15)
+    upright([w,-d],[w,b],0,h,body,.22)
+    upright([0,-d],[0,0],0,h,body,.12)
+    upright([a,b],[w,b],0,h,body,.12)
+    for(const z of [m.bottom,...levels,h]) {
+        const finish=z===h||z===m.bottom?body:shelf
+        panel(outline.map(p=>point(p,z)),finish,-.08)
+        for(let i=1;i<m.contour.length;i++) {
+            const p=m.contour[i-1],q=m.contour[i]
+            if(plinth && z===m.bottom) upright(p,q,0,plinth,body,.22)
+            upright(p,q,z-t,z,finish)
+        }
+    }
+}
+
+export function paint(canvas, model, settings, catalog, view,frame) {
+    const {w,h,d,t,plinth,bottom,bays,sliding,bounds} = model
+    const {start:left,ceiling:roof,fit}=bounds,right=w-bounds.end
+    const siteDepth=d+fit.clearance.back
+    const reserve=sliding?.trackDepth??0
+    const showSliding=sliding && view.facades!=='none'
     const width=canvas.clientWidth, height=canvas.clientHeight
     if (!width || !height) return
     const ratio=Math.max(2,window.devicePixelRatio)
-    canvas.width=Math.round(width*ratio)
-    canvas.height=Math.round(height*ratio)
+    if(!frame || frame.first) {
+        canvas.width=Math.round(width*ratio)
+        canvas.height=Math.round(height*ratio)
+    }
     const ctx=canvas.getContext('2d')
-    ctx.scale(ratio,ratio)
+    if(!frame || frame.first) ctx.scale(ratio,ratio)
     const side=view.mode==='3d'
-    const yaw=side?view.yaw:0, pitch=side?view.pitch:0
+    const yaw=side?(frame?.yaw??view.yaw):0, pitch=side?view.pitch:0
     const sin=Math.sin(yaw),cos=Math.cos(yaw),up=Math.sin(pitch),down=Math.cos(pitch)
     view.hits=[]
     view.shelfHits=[]
@@ -18,20 +97,23 @@ export function paint(canvas, model, settings, catalog, view) {
     view.gapHits=[]
     const progress=key=>side ? view.motion.get(key)?.value || 0 : 0
     const extension=Math.max(0,...model.units.flatMap((bay,i)=>[
-        ...bay.doors.map(leaf=>(leaf.doorWidth??bay.doorWidth)*Math.sin(progress(leaf.key)*Math.PI/2)),
+        ...bay.doors.map(leaf=>(leaf.layout.opening==='down'?leaf.height:leaf.doorWidth)*Math.sin(progress(leaf.key)*Math.PI/2)),
         ...bay.drawers.map((r,j)=>r.length*.82*progress('box'+i+'-'+j))
     ]))
-    const fullW=w*cos+(d+extension)*Math.abs(sin)
-    const fullH=h*down+((d+extension)*cos+w*Math.abs(sin))*up
+    const minX=-(model.ends.left?.width??0),maxX=w+(model.ends.right?.width??0)
+    const fullW=model.totalWidth*cos+(siteDepth+extension)*Math.abs(sin)
+    const fullH=h*down+((siteDepth+extension)*cos+model.totalWidth*Math.abs(sin))*up
     const pad=view.sizes?43:16
-    const k=view.zoom*Math.min((width-2*pad-12)/fullW,(height-2*pad)/fullH)
-    const face=catalog.boards[settings.front], board=catalog.boards[settings.body]
-    const handle=catalog.handles[settings.handle]
+    const k=frame?.scale??view.zoom*Math.min((width-2*pad-12)/fullW,(height-2*pad)/fullH)
+    const boards=catalog.boards, shell=boards[settings.body],board=boards[settings.interior]||shell
     // x grows to the right, y downwards, z from the front towards the back.
+    let setback=0
     function point(x,y,z=0) {
-        x-=w/2
+        z+=setback
+        if(frame) return frame.point(x,y,z)
+        x-=(maxX+minX)/2
         y-=h/2
-        z-=(d-extension)/2
+        z-=(siteDepth-extension)/2
         return [width/2+k*(x*cos+z*sin),height/2+k*(y*down+(x*sin-z*cos)*up)]
     }
     function path(points) {
@@ -49,6 +131,10 @@ export function paint(canvas, model, settings, catalog, view) {
         ctx.fill()
         if (shade) {
             ctx.fillStyle=shade>0?'rgba(48,30,16,'+shade+')':'rgba(255,255,255,'+(-shade)+')'
+            ctx.fill()
+        }
+        if(view.evening) {
+            ctx.fillStyle='rgba(13,25,42,.53)'
             ctx.fill()
         }
         if (edge) {
@@ -72,6 +158,43 @@ export function paint(canvas, model, settings, catalog, view) {
         ctx.strokeStyle=color
         ctx.stroke()
     }
+    function drawEnd(end,near) {
+        if(!end) return
+        const material=boards[end.board]
+        if(end.back) box(end.x,h-end.height-end.lift,d-end.back,end.width,end.height,end.back,end.back===3?'#f2f1e9':material,.09)
+        const uprights=front=>{
+            for(const p of end.panels) if((p.outer===near)===front) box(p.x,p.y,p.z,p.width,p.height,p.depth,material)
+        }
+        uprights(false)
+        for(const b of end.boards) {
+            if(!side && b.index!=null) {
+                view.shelfHits.push({end:end.side,index:b.index,left:point(b.x,0)[0],right:point(b.x+b.width,0)[0],
+                    y:point(b.x,b.y+t/2)[1],scale:k})
+            }
+            const at=(v,dy)=>point(b.x+v.x,b.y+dy,d-end.back-v.z)
+            const mesh=b.plan.mesh
+            const top=mesh.map(v=>at(v,0))
+            const bottom=mesh.map(v=>at(v,t))
+            if(up) panel(top,material,-.12)
+            for(const [i,p] of mesh.entries()) {
+                const j=(i+1)%mesh.length,q=mesh[j]
+                const dx=q.x-p.x,dz=q.z-p.z
+                if((dz*sin-dx*cos)*b.plan.winding<=0) continue
+                const shade=.17*Math.abs(dz)/Math.hypot(dx,dz)
+                panel([top[i],top[j],bottom[j],bottom[i]],material,shade,false)
+                line(top[i],top[j],'#49311e66',.7)
+                line(bottom[i],bottom[j],'#49311e66',.7)
+            }
+        }
+        if(end.lighting) {
+            const target={key:end.side,unit:{x:end.x,width:end.width},top:h-end.lift-end.height,end:h-end.lift,
+                plane:end.lighting.fixtures[0].z}
+            paintLights(ctx,{lighting:{zones:[end.lighting],targets:[target]}},view,point,progress,k,'inside')
+        }
+        uprights(true)
+    }
+    drawEnd(model.ends[sin<0?'right':'left'],false)
+    frame?.drawModule?.(panel)
     const floor=[point(0,h),point(w,h),point(w,h,d),point(0,h,d)]
     if (side) {
         ctx.save()
@@ -80,20 +203,71 @@ export function paint(canvas, model, settings, catalog, view) {
         panel(floor,'#303a3444',0,false)
         ctx.restore()
     }
-    box(t,bottom+t,35,w-2*t,plinth,t,board,.22)
+    if(frame?.filler) box(frame.side==='left'?w:-frame.filler,fit.clearance.top,0,frame.filler,h-fit.clearance.top-fit.clearance.bottom,t,boards[settings.front])
+    if(plinth) box(left,bottom+t,model.inset,bounds.width,plinth,t,boards[settings.plinthBoard]||shell,.18)
     const ordered=sin>=0?bays:[...bays].reverse()
     const partial=view.facades==='part'
-    const visibleDoor=i=>view.facades==='all'||(partial && i===bays.length-1)
+    const visibleDoor=i=>!sliding && (view.facades==='all'||(partial && i===bays.length-1))
+    const opening=[point(left,roof),point(right,roof),point(right,bottom),point(left,bottom)]
+    const nicheWall='#e6eceb'
+    if(side && settings.builtIn) {
+        ctx.save()
+        ctx.setLineDash([5,4])
+        ctx.strokeStyle='#76958b'
+        ctx.lineWidth=1
+        const outline=points=>{
+            path(points)
+            ctx.fillStyle='#d5e5e054'
+            ctx.fill()
+            ctx.stroke()
+        }
+        if((!bounds.top || fit.top) && up) outline([point(0,0),point(w,0),point(w,0,siteDepth),point(0,0,siteDepth)])
+        if(fit.clearance.back) outline([point(0,0,siteDepth),point(w,0,siteDepth),point(w,h,siteDepth),point(0,h,siteDepth)])
+        if((sin>0 && (!bounds.right || fit.right)) || (sin<0 && (!bounds.left || fit.left))) {
+            const x=sin>0?w:0
+            outline([point(x,0),point(x,0,siteDepth),point(x,h,siteDepth),point(x,h)])
+        }
+        ctx.restore()
+    }
+    function innerSide(x,top,base,depth) {
+        const surface=(a,b,z1,z2,finish)=>panel([point(x,a,z1),point(x,a,z2),point(x,b,z2),point(x,b,z1)],finish,.18)
+        const wall=x===left && !bounds.left || x===right && !bounds.right
+        surface(top,base,0,depth,wall?nicheWall:board)
+        if(!wall || !model.posts.length) return
+        const post=model.posts.find(p=>p.side===(x===left?'left':'right'))
+        if(!post) return
+        surface(top,base,0,post.depth,shell)
+        surface(top,base,depth-post.depth,depth,shell)
+        for(const insert of post.inserts) {
+            const a=Math.max(top,insert.top),b=Math.min(base,insert.end)
+            if(a<b) surface(a,b,post.depth,depth-post.depth,shell)
+        }
+    }
+    function backing(corners) {
+        if(bounds.back) panel(corners,'#f4f0e9',.1)
+        else panel(corners,'#f2f5f4',0,false)
+    }
+    if(sliding) {
+        panel(opening,bounds.back?board:nicheWall,bounds.back?.2:0)
+        const inner=sin>=0?left:right
+        panel([point(inner,roof),point(inner,roof,reserve),point(inner,bottom,reserve),point(inner,bottom)],inner===fit.left||inner===w-fit.right?nicheWall:shell,.1)
+        panel([point(left,bottom),point(left,bottom,reserve),point(right,bottom,reserve),point(right,bottom)],bounds.bottom?shell:nicheWall,-.08)
+        ctx.save()
+        path(opening)
+        ctx.clip()
+        setback=reserve
+    }
+    const usable=d-reserve
     for (const bay of ordered) {
         const {x,width:a,positions,rodY,ceiling,floor:bottom}=bay
         const rect=(l,r,z)=>[point(l,ceiling,z),point(r,ceiling,z),point(r,bottom,z),point(l,bottom,z)]
         ctx.save()
         path(rect(x,x+a,0))
         ctx.clip()
-        panel(rect(x,x+a,0),board,.22)
-        panel(rect(x,x+a,d),'#f4f0e9',.1)
+        panel(rect(x,x+a,0),bay.hasBase?board:nicheWall,bay.hasBase ? .22 : 0)
+        backing(rect(x,x+a,usable))
         const inner=sin>=0?x:x+a
-        panel([point(inner,ceiling),point(inner,ceiling,d),point(inner,bottom,d),point(inner,bottom)],board,.18)
+        innerSide(inner,ceiling,bottom,usable)
         const shadow=(y,dy)=>{
             const [sx,sy]=point(x,y)
             const gradient=ctx.createLinearGradient(sx,sy,sx,sy+dy*k)
@@ -101,25 +275,25 @@ export function paint(canvas, model, settings, catalog, view) {
             gradient.addColorStop(1,'#2d1f1600')
             panel([point(x,y),point(x+a,y),point(x+a,y+dy),point(x,y+dy)],gradient,0,false)
         }
-        shadow(ceiling,Math.min(170,h/8))
+        if(ceiling) shadow(ceiling,Math.min(170,h/8))
         for (const y of positions) {
             shadow(y+t,105)
-            box(x,y,20,a,t,d-20,board,.02)
+            box(x,y,20,a,t,usable-20,board,.02)
         }
         for(const divider of bay.dividers) {
             shadow(divider.bottom,105)
             box(x,divider.top,0,a,t,d,board)
         }
         for(const group of bay.blocks) {
-            box(x,group.top,0,a,t,d,board)
+            box(x,group.top,0,a,t,usable,board)
             box(x,group.top+t,0,a,group.span,1,board,.52)
-            if(group.raised) box(x,group.bottom-t,0,a,t,d,board)
+            if(group.raised) box(x,group.bottom-t,0,a,t,usable,board)
             if(group.inner) {
                 for(const left of [x,x+a-t]) box(left,group.top+t,40+t,t,group.span,bay.drawers[group.first].length,board)
             }
         }
         if (rodY) {
-            const left=point(x,rodY,d/2),right=point(x+a,rodY,d/2)
+            const left=point(x,rodY,usable/2),right=point(x+a,rodY,usable/2)
             line(left,right,'#585750',Math.max(3,k*25))
             line([left[0],left[1]-k*4],[right[0],right[1]-k*4],'#e1e2dd',Math.max(1,k*11))
             for (const [cx,cy] of [left,right]) {
@@ -131,38 +305,87 @@ export function paint(canvas, model, settings, catalog, view) {
         }
         ctx.restore()
     }
-    box(t,0,0,w-2*t,t,d,board)
-    box(t,bottom,0,w-2*t,t,1,board)
     for (const [i,bay] of bays.entries()) {
         if(!i) continue
         const base=bay.lower && bays[i-1].lower===bay.lower?bay.floor:bottom
-        const head=bay.upper && bays[i-1].upper===bay.upper?bay.ceiling:t
+        const head=bay.upper && bays[i-1].upper===bay.upper?bay.ceiling:roof
         box(bay.x-t,head,0,t,base-head,1,board)
     }
     for(const g of model.shared) {
         const {x,width:a}=g
-        const top=g.upper?t:g.top
+        const top=g.upper?roof:g.top
         const bottom=g.upper?g.top:model.bottom
-        panel([point(x,top,d),point(x+a,top,d),point(x+a,bottom,d),point(x,bottom,d)],'#f4f0e9',.1)
+        backing([point(x,top,usable),point(x+a,top,usable),point(x+a,bottom,usable),point(x,bottom,usable)])
         const inner=sin>=0?x:x+a
-        panel([point(inner,top),point(inner,top,d),point(inner,bottom,d),point(inner,bottom)],board,.18)
-        box(x,bottom,0,a,t,d,board)
-        for(const y of [...g.positions].reverse()) box(x,y,20,a,t,d-20,board,.02)
-        if(!g.upper) box(x,top,0,a,t,d,board)
+        innerSide(inner,top,bottom,usable)
+        if(g.upper || bounds.bottom) box(x,bottom,0,a,t,usable,g.upper?board:shell)
+        for(const y of [...g.positions].reverse()) box(x,y,20,a,t,usable-20,board,.02)
+        if(!g.upper) box(x,top,0,a,t,usable,board)
     }
-    for (const x of [0,w-t]) box(x,0,0,t,h,((sin>=0)===(x>0))?d:1,board)
-    if (up) panel([point(0,0),point(w,0),point(w,0,d),point(0,0,d)],board,-.1)
+    if(sliding) {
+        ctx.restore()
+        setback=0
+    }
+    if(bounds.top) box(left,fit.top,0,bounds.width,t,d,shell)
+    if(bounds.bottom) box(left,bottom,0,bounds.width,t,1,shell)
+    if(bounds.left) box(fit.left,fit.top,0,t,fit.height,sin<0?d:1,boards[settings.leftBoard]||shell)
+    if(bounds.right) box(right,fit.top,0,t,fit.height,sin>=0?d:1,boards[settings.rightBoard]||shell)
+    for(const post of model.posts) {
+        const outer=post.side==='left'?sin<0:sin>=0
+        if(outer) {
+            box(post.x,fit.top,d-post.depth,t,fit.height,post.depth,shell)
+            for(const {top,end} of post.inserts) box(post.x,top,post.depth,t,end-top,d-2*post.depth,shell)
+        }
+        box(post.x,fit.top,0,t,fit.height,outer?post.depth:1,shell)
+    }
+    if(up && bounds.top) {
+        const a=bounds.left?fit.left:left,b=bounds.right?w-fit.right:right
+        panel([point(a,fit.top),point(b,fit.top),point(b,fit.top,d),point(a,fit.top,d)],shell,-.1)
+    }
+    if(settings.builtIn) {
+        for(const strip of fit.strips) box(strip.x,strip.y,sliding?0:-t-2,strip.width,strip.height,t,boards[fit.board])
+        ctx.save()
+        ctx.setLineDash([5,4])
+        const outline=[point(0,0),point(w,0),point(w,h),point(0,h)]
+        for(const [i,key] of ['top','right','bottom','left'].entries()) {
+            if(!bounds[key] || fit[key]) line(outline[i],outline[(i+1)%4],'#66867d',1.3)
+        }
+        ctx.restore()
+    }
+    drawEnd(model.ends[sin<0?'left':'right'],true)
+    paintLights(ctx,model,view,point,progress,k,'inside')
+    paintLights(ctx,model,view,point,progress,k,'outside')
+    function drawHandle(layout,render,depth=0,reverseWidth=0) {
+        if(!layout.visible || !layout.fits) return
+        const {x,y,w,h,kind,vertical}=layout
+        const finish=catalog.handles[layout.finish]
+        const left=(reverseWidth?reverseWidth-x:x)-w/2, top=y-h/2
+        if(kind==='knob') {
+            render(left+w*.3,top+h*.3,-20-depth,w*.4,h*.4,20+depth,finish)
+            render(left,top,-31-depth,w,h,12,finish)
+            return
+        }
+        const pad=kind==='profile'?Math.min(layout.length*.22,22):0
+        const foot=Math.min(8,w,h,layout.length/4)
+        for(const offset of [pad,layout.length-foot-pad]) {
+            render(left+(vertical?0:offset),top+(vertical?offset:0),-27-depth,vertical?w:foot,vertical?foot:h,27+depth,finish)
+        }
+        render(left,top,-32-depth,w,h,12,finish)
+    }
     // Local u follows the moving leaf from hinge to handle. z is its thickness.
     function door(bay,leaf) {
-        const {doorX,doorWidth:a,hingeLeft}=leaf.doorWidth?leaf:bay
+        const {doorX,doorWidth:a,hingeLeft}=leaf
+        const drop=leaf.layout.opening==='down'
         const {key,height:b,y:offset}=leaf
         const angle=progress(key)*Math.PI/2
         const c=Math.cos(angle),s=Math.sin(angle)
         const dir=hingeLeft?1:-1
         const hinge=hingeLeft?doorX:doorX+a
-        const p=(u,v,z)=>point(hinge+dir*(u*c+z*s),v+offset,-t-2-u*s+z*c)
-        const front=cos*c-dir*sin*s>=0
-        const near=dir*sin*c+cos*s>=0
+        const p=(u,v,z)=>drop
+            ?point(doorX+u,offset+b+(v-b)*c-z*s,-t-2+(v-b)*s+z*c)
+            :point(hinge+dir*(u*c+z*s),v+offset,-t-2-u*s+z*c)
+        const front=drop?cos*c*down-up*s>=0:cos*c-dir*sin*s>=0
+        const near=drop?sin>=0:dir*sin*c+cos*s>=0
         function block(u,v,z,l,m,n,finish,isLeaf=false) {
             const edge=near?u+l:u, surface=front?z:z+n
             const polygons=[
@@ -175,9 +398,6 @@ export function paint(canvas, model, settings, catalog, view) {
                 if(isLeaf) view.hits.push({polygon,key})
             })
         }
-        const middle=Math.min(b*.7,Math.max(b*.3,h-offset-1030))
-        const size=Math.min(160,b*.6)
-        const handleX=a-Math.min(49,a*.32)
         const mirror=leaf.mirror?.fits?leaf.mirror:null
         const mirrorX=mirror && (hingeLeft?mirror.left:a-mirror.left-mirror.width)
         function glass() {
@@ -190,7 +410,7 @@ export function paint(canvas, model, settings, catalog, view) {
             panel([corners[0],corners[1],p(x+width,top,0),p(x,top,0)],'#ecfafc')
             panel([p(edge,top,-4),p(edge,top+height,-4),p(edge,top+height,0),p(edge,top,0)],'#688e8f')
             const left=corners[hingeLeft?0:1],right=corners[hingeLeft?1:0]
-            const span=right[0]-left[0],dy=k*height*down
+            const span=right[0]-left[0],dy=drop?corners[3][1]-corners[0][1]:k*height*down
             if(span<.1) return
             ctx.save()
             path(corners)
@@ -228,19 +448,16 @@ export function paint(canvas, model, settings, catalog, view) {
                 }
             }
         }
-        function pull() {
-            const depth=mirror?4:0
-            for(const y of [middle-size/2,middle+size/2-8]) block(handleX-5,y,-27-depth,10,8,27+depth,handle)
-            block(handleX-5,middle-size/2,-32-depth,10,size,12,handle)
-        }
+        const pull=()=>drawHandle(leaf.layout,block,mirror?4:0,hingeLeft?0:a)
         if(!front) pull()
-        block(0,0,0,a,b,t,face,true)
+        block(0,0,0,a,b,t,boards[leaf.decor],true)
         if(front) {
             if(mirror) glass()
             pull()
         }
         else {
-            for(const y of [b*.1,Math.min(b-20,b*.9)]) block(14,y,t,45,20,5,'#bbbcb6')
+            if(drop) for(const x of [a*.1,a*.9]) block(x-10,b-25,t,20,20,5,'#bbbcb6')
+            else for(const y of leaf.hingeOffsets??[b*.1,b*.9]) block(14,y-10,t,45,20,5,'#bbbcb6')
         }
     }
 
@@ -248,7 +465,7 @@ export function paint(canvas, model, settings, catalog, view) {
         const key='box'+i+'-'+j
         const travel=progress(key)*r.length*.82
         const {frontX:x,frontWidth:a}=r
-        const outer=r.frontZ-travel
+        const outer=reserve+r.frontZ-travel
         const y=r.boxY, z=r.inner?outer+t:-travel, left=bay.x+13+(r.inner?t:0), right=left+r.boxWidth
         const base=y+r.boxHeight
         if(z<0) {
@@ -260,19 +477,19 @@ export function paint(canvas, model, settings, catalog, view) {
             line(point(wall,base-22,z),point(wall,base-22,0),'#898f8c',Math.max(1.5,k*19))
             box(left+t,y,z,r.boxWidth-2*t,r.boxHeight,Math.min(t,-z),board)
         }
-        box(x,r.y,outer,a,r.height,t,r.inner?board:face)
+        if(travel>1) paintLights(ctx,model,view,point,progress,k,'drawer',key,travel)
+        box(x,r.y,outer,a,r.height,t,boards[r.decor])
         const polygon=[point(x,r.y,outer),point(x+a,r.y,outer),point(x+a,r.y+r.height,outer),point(x,r.y+r.height,outer)]
         view.hits.push({polygon,key})
-        const size=Math.min(160,a*.7), hx=x+(a-size)/2, hy=r.y+r.height/2-5
-        for(const pos of [hx,hx+size-9]) box(pos,hy,outer-30,9,10,30,handle)
-        box(hx,hy,outer-32,size,10,10,handle)
+        drawHandle(r.layout,(u,v,z,...args)=>box(x+u,r.y+v,outer+z,...args))
     }
 
     for(const bay of ordered) {
         const i=bays.indexOf(bay)
         for(let j=bay.drawers.length-1;j>=0;j--) {
             const r=bay.drawers[j]
-            if(!r.inner || !visibleDoor(i) || progress(r.doorKey)>0) drawer(bay,i,r,j)
+            if(sliding && progress(r.motionKey)) continue
+            if(!r.inner || !visibleDoor(i) || r.doorKeys.some(key=>progress(key)>0)) drawer(bay,i,r,j)
         }
         if(visibleDoor(i)) for(const leaf of bay.doors) door(bay,leaf)
     }
@@ -280,12 +497,73 @@ export function paint(canvas, model, settings, catalog, view) {
         const index=bays.length+j
         for(let k=g.drawers.length-1;k>=0;k--) drawer(g,index,g.drawers[k],k)
         if(visibleDoor(g.last)) for(const leaf of g.doors) door(g,leaf)
-        if(!side && view.sizes && !visibleDoor(g.last)) {
+        if(!side && view.sizes && !visibleDoor(g.last) && !showSliding) {
             dimension(point(g.x,g.top),point(g.x+g.width,g.top),0,g.upper?-17:17,g.width)
-            if(g.upper && g.clear*k>36) dimension(point(g.x,t),point(g.x,g.top),16,0,g.clear)
+            if(g.upper && g.clear*k>36) dimension(point(g.x,roof),point(g.x,g.top),16,0,g.clear)
         }
     }
-    if(!side) {
+    if(showSliding) {
+        const finish=catalog.profiles[settings.sliding.profile]
+        const {lanes,doors,overlap,deduction}=sliding
+        const pitch=reserve/lanes.length
+        const top=roof+Math.floor(deduction/2)
+        const railHeight=Math.min(16,Math.floor(deduction/2))
+        ctx.save()
+        path(opening)
+        ctx.clip()
+        for(const lane of [...lanes].reverse()) {
+            for(const i of lane) {
+                const door=doors[i]
+                const {key,width:a,height:b,inner,panels}=door
+                const x=left+door.x+(view.motion.get(key)?.value??0)
+                const z=pitch*door.lane+(pitch-22)/2
+                const polygon=[point(x,top,z),point(x+a,top,z),point(x+a,top+b,z),point(x,top+b,z)]
+                view.hits.push({polygon,key,index:i,scale:k})
+                box(x,top,z,a,b,22,finish,.08)
+                for(const p of panels) {
+                    const y=top+p.y,l=x+overlap,r=l+inner
+                    const corners=[point(l,y,z),point(r,y,z),point(r,y+p.height,z),point(l,y+p.height,z)]
+                    if(p.material==='mirror'||p.material==='glass') {
+                        const gradient=ctx.createLinearGradient(...corners[0],...corners[2])
+                        const colors=p.material==='mirror'?['#819ba7','#c1d9e2','#f6fbfd','#d2e5e9','#94acb6','#c6d7da']:['#cadbd8','#eff4ee','#c4d6d3']
+                        colors.forEach((color,j)=>gradient.addColorStop(j/(colors.length-1),color))
+                        panel(corners,gradient)
+                        if(p.material==='mirror') {
+                            ctx.save()
+                            path(corners)
+                            ctx.clip()
+                            for(const offset of [.72,.88,1.56]) {
+                                const start=l+offset*inner,end=start-p.height*.45
+                                const band=offset===.88?inner*.38:inner*.08
+                                panel([point(start,y,z),point(start+band,y,z),point(end+band,y+p.height,z),point(end,y+p.height,z)],'#ffffff63',0,false)
+                            }
+                            ctx.restore()
+                        }
+                    } else panel(corners,boards[p.material],door.lane*.025)
+                    if(p!==panels[0]) box(l,y-14,z-1,inner,14,1,finish)
+                }
+                for(const u of [x,x+a-overlap]) {
+                    box(u,top,z-3,overlap,b,3,finish)
+                    line(point(u+3,top,z-3),point(u+3,top+b,z-3),'#ffffff65',.85)
+                }
+                if(!side && view.sizes && a*k>78) {
+                    const [cx,cy]=point(x+a/2,top+80,z)
+                    ctx.fillStyle='#ffffffed'
+                    ctx.fillRect(cx-34,cy-9,68,18)
+                    ctx.fillStyle='#224e40'
+                    ctx.font='600 11px "Segoe UI",sans-serif'
+                    ctx.textAlign='center'
+                    ctx.fillText('№ '+(i+1)+' · '+a,cx,cy+4)
+                }
+            }
+        }
+        for(const y of [roof,bottom-railHeight]) box(left,y,0,bounds.width,railHeight,reserve,finish)
+        ctx.restore()
+    }
+    if(sliding) for(const [i,bay] of bays.entries()) {
+        bay.drawers.forEach((r,j)=>{if(progress(r.motionKey)) drawer(bay,i,r,j)})
+    }
+    if(!side && !showSliding) {
         for(const [i,bay] of bays.entries()) {
             if(visibleDoor(i)) continue
             const left=point(bay.x,0)[0], right=point(bay.x+bay.width,0)[0]
@@ -325,7 +603,7 @@ export function paint(canvas, model, settings, catalog, view) {
         ctx.fillText(text,0,0)
         ctx.restore()
     }
-    if(!side) {
+    if(!side && !showSliding) {
         for(const [i,bay] of bays.entries()) {
             if(bay.width*k>52) dimension(point(bay.x,0),point(bay.x+bay.width,0),0,-20,bay.width)
             if(visibleDoor(i)) continue
@@ -395,8 +673,31 @@ export function paint(canvas, model, settings, catalog, view) {
             ctx.restore()
         }
     }
-    const near=sin>=0?0:w, far=w-near
+    if(frame) {
+        const left=frame.side==='left',outer=left?minX:maxX
+        const z=model.ends[frame.side]?d:0
+        dimension(point(outer,0,z),point(outer,h,z),left?-24:24,0,h)
+        dimension(point(minX,h),point(maxX,h),0,24,model.totalWidth)
+        return
+    }
+    const near=sin>=0?minX:maxX, far=sin>=0?maxX:minX
     dimension(point(near,0),point(near,h),(sin>=0?-1:1)*(27+extension*k*Math.abs(sin)),0,h)
-    dimension(point(0,h),point(w,h),0,26+extension*cos*k*up,w)
+    dimension(point(minX,h),point(maxX,h),0,26+extension*cos*k*up,model.totalWidth)
+    for(const end of Object.values(model.ends)) if(end.width*k*cos>45) {
+        dimension(point(end.x,0),point(end.x+end.width,0),0,-20,end.width)
+        if(!side) {
+            let last=h+100
+            for(const b of end.boards) {
+                if(b.index==null||k*(last-b.y)<24) continue
+                const [x,y]=point(b.x+b.width/2,b.y)
+                ctx.fillStyle='#275747'
+                ctx.font='600 11px "Segoe UI",sans-serif'
+                ctx.textAlign='center'
+                ctx.textBaseline='bottom'
+                ctx.fillText('↕ '+b.level,x,y-2)
+                last=b.y
+            }
+        }
+    }
     if (side && Math.abs(sin)>.12) dimension(point(far,0),point(far,0,d),0,-23,d)
 }

@@ -4,10 +4,10 @@
     <a class="back" href="{{ route('orders.index') }}">← Все заказы</a>
     <div class="page-heading"><div><p class="eyebrow">ЗАКАЗ № {{ $order->id }}</p><h1>{{ $order->title }}</h1><p class="muted">{{ $order->client_name }}</p></div><span class="pill">{{ $order->stage->label() }}</span></div>
     <section class="card linked-projects">
-        <div class="section-title"><h2>Проекты</h2><a href="{{ route('wardrobes.create', ['order'=>$order->id]) }}">+ Создать шкаф</a><a href="{{ route('shelves.create', ['order'=>$order->id]) }}">+ Полки</a></div>
+        <div class="section-title"><h2>Проекты</h2><a href="{{ route('kitchens.create', ['order'=>$order->id]) }}">+ Кухня</a><a href="{{ route('wardrobes.create', ['order'=>$order->id]) }}">+ Распашной шкаф</a><a href="{{ route('sliding.create', ['order'=>$order->id]) }}">+ Шкаф-купе</a><a href="{{ route('shelves.create', ['order'=>$order->id]) }}">+ Полки</a></div>
         @foreach($projects as $project)
             @php($shelves = $project->kind === 'shelves')
-            <a class="order-row" href="{{ route($shelves ? 'shelves.edit' : 'wardrobes.edit',$project->id) }}">@include('layouts.icon',['icon'=>$shelves ? 'layers' : 'cabinet']) {{ $project->title }} ↗</a>
+            <a class="order-row" href="{{ route(match($project->kind) {'kitchen'=>'kitchens.edit','shelves'=>'shelves.edit','sliding'=>'sliding.edit',default=>'wardrobes.edit'},$project->id) }}">@include('layouts.icon',['icon'=>$shelves ? 'layers' : 'cabinet']) {{ $project->title }} ↗</a>
         @endforeach
     </section>
     <div class="detail-grid">

@@ -2,8 +2,33 @@
     <h2>Наполнение проёма</h2>
     <div id="opening-issues"></div>
     <p id="no-openings" class="note">Выберите схему с проёмами или добавьте ещё одну полку или стойку.</p>
+    <button class="outline full" id="group-start">Выбрать несколько проёмов</button>
+    <div id="group-picker" hidden>
+        <div class="pair"><strong>Общие дверцы</strong><button class="auto" id="group-cancel">Отмена</button></div>
+        <p class="note">Отметьте соседние проёмы на модели или по номерам. Повторное нажатие снимает выделение.</p>
+        <div id="group-cells" aria-label="Номера проёмов"></div>
+        <p id="group-summary" role="status"></p>
+        <p class="field-error" id="group-error" role="alert"></p>
+        <div class="bay-actions">
+            <button class="button" id="group-single">Одна дверца</button>
+            <button class="button" id="group-pair">Две дверцы</button>
+        </div>
+        <p class="note">Полки, стойки и задние стенки останутся на месте. Направление открывания и отделку можно выбрать после установки.</p>
+    </div>
     <div id="opening-tools">
         <select id="opening-select" aria-label="Выбрать проём"></select>
+        <div id="group-info" hidden>
+            <strong id="group-size"></strong>
+            <div id="group-layers">
+                <button id="edit-doors">Общие дверцы</button>
+                <button id="edit-inside">За дверцами</button>
+            </div>
+            <div id="inside-picker" hidden>
+                <span>Выберите проём на модели или по номеру</span>
+                <div id="inside-cells"></div>
+            </div>
+            <button id="group-remove" class="auto">Снять общие дверцы</button>
+        </div>
         <p id="opening-position" class="note"></p>
         <div id="fill-kinds">
             @foreach([
@@ -12,7 +37,7 @@
                 'drawers'=>['Ящики','M3 3h22v18H3zM3 12h22M11 7h6M11 16h6'],
                 'decor'=>['Декор','M3 3h22v18H3zM7 3v18M12 3v18M17 3v18M22 3v18']
             ] as $key=>[$name,$path])
-                <button data-fill="{{ $key }}"><svg viewBox="0 0 28 24" aria-hidden="true"><path d="{{ $path }}"/></svg>{{ $name }}</button>
+                <button data-fill="{{ $key }}"><svg viewBox="0 0 28 24" aria-hidden="true"><path d="{{ $path }}"/></svg><span>{{ $name }}</span></button>
             @endforeach
         </div>
         <div id="fill-door">
@@ -62,8 +87,10 @@
             </div>
             <div class="pair custom"><label for="module-gap">Зазор, мм</label><input id="module-gap" type="number" min="1" max="15" required></div>
         </div>
-        <label for="module-back">Задняя стенка в проёме</label>
-        <div class="board-select"><i class="swatch"></i><select id="module-back"><option value="none">Без дополнительной стенки</option></select></div>
+        <div id="back-choice">
+            <label for="module-back">Задняя стенка в проёме</label>
+            <div class="board-select"><i class="swatch"></i><select id="module-back"><option value="none">Без дополнительной стенки</option></select></div>
+        </div>
         <div class="pair custom" id="inner-choice"><label for="module-inside">Внутренние полки, шт.</label><input id="module-inside" type="number" min="0" max="12" required></div>
         <div id="body-choice">
             <label for="module-body">Декор внутренних деталей</label>

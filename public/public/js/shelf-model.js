@@ -1,8 +1,10 @@
 import {footprintsOverlap,profile} from './shelf-contour.js'
 import {buildOpenings,specification} from './shelf-openings.js'
+import {specialTemplates,buildSpecial,frontsOverlap,shaped} from './shelf-special.js'
+import {equipment} from './shelf-equipment.js'
 
 export const axes={x:'width',y:'height',z:'depth'}
-export const types={shelf:'Полка',side:'Стойка',back:'Панель'}
+export const types={shelf:'Полка',side:'Стойка',back:'Панель',hex:'Соты',slope:'Наклонная крышка'}
 export const thicknessKey={shelf:'height',side:'width',back:'depth'}
 export const edgeNames={none:'Без кромки',front:'Один край',three:'Три края',all:'По периметру'}
 export const mountCounts={none:0,pin:4,screw:4,bracket:2,hidden:2}
@@ -15,7 +17,7 @@ export const templates={
     steps:{width:1400,height:1400,depth:300,rows:4,columns:4},
     zigzag:{width:900,height:1200,depth:260,rows:4,columns:1},
     corner:{width:900,height:720,depth:800,rows:3,columns:1},
-    bookcase:{width:900,height:2100,depth:320,rows:4,columns:1},
+    bookcase:{width:900,height:2100,depth:320,rows:4,columns:1,base:680},
 }
 
 export function panel(type,x,y,z,width,height,depth,board,mount='screw',edge='front') {
@@ -26,6 +28,8 @@ export function mirror(parts) {
     const box=bounds(parts)
     return parts.map(p=>{
         const reflected={...p,x:2*box.x+box.width-p.x-p.width}
+        if(p.type==='slope') reflected.descending=!p.descending
+        if(p.light && p.light.cable!=='none' && p.type==='shelf') reflected.light={...p.light,cable:p.light.cable==='start'?'end':'start'}
         if(p.contour) reflected.contour=p.contour.map(q=>({...q,x:p.width-q.x}))
         return reflected
     })
@@ -36,9 +40,18 @@ export function generate(recipe) {
     return recipe.flipped?mirror(parts):parts
 }
 
-function buildTemplate({layout,width:w,height:h,depth:d,rows,columns,thickness:t,board,back,arm}) {
+function buildTemplate(recipe) {
+    const {layout,width:w,height:h,depth:d,rows,columns,thickness:t,board,back,arm,base}=recipe
     const parts=[]
-    const add=(...args)=>parts.push(panel(...args))
+    const add=(...args)=>{
+        const p=panel(...args)
+        parts.push(p)
+        return p
+    }
+    if(Object.hasOwn(specialTemplates,layout)) {
+        buildSpecial(recipe,add)
+        return parts
+    }
     const floating=['wall','single','corner'].includes(layout)
     if(floating) {
         const corner=layout==='corner'
@@ -57,8 +70,9 @@ function buildTemplate({layout,width:w,height:h,depth:d,rows,columns,thickness:t
     const usable=w-(columns+1)*t
     const z=back?t:0
     if(usable<columns || d<=z || h<(count+1)*t+count) throw new RangeError('Недостаточно места для плит. Увеличьте габариты или уменьшите число ячеек.')
-    if(bookcase && (h<300 || w<160 || (h-t)*2/3<rows*(t+1))) throw new RangeError('Увеличьте размеры книжного шкафа или уменьшите число ярусов.')
-    const level=i=>bookcase && i?Math.round((h-t)*(1+2*(i-1)/rows)/3):Math.round((h-t)*i/count)
+    const divider=base==null?Math.round((h-t)/3):base+t
+    if(bookcase && (w<2*t+126 || divider<t+64 || h-t-divider<rows*(t+1))) throw new RangeError('Проверьте ширину шкафа, высоту нижнего проёма и число ярусов над ним.')
+    const level=i=>bookcase && i?divider+Math.round((h-t-divider)*(i-1)/rows):Math.round((h-t)*i/count)
     if(offset) {
         for(let i=0;i<=count;i++) {
             add('shelf',0,level(i),z,w,t,d-z,board,'screw','three')
@@ -79,7 +93,7 @@ function buildTemplate({layout,width:w,height:h,depth:d,rows,columns,thickness:t
             add('side',post(i),0,z,t,level(n)+t,d-z,board)
             if(i===columns) break
             for(let j=0;j<=n;j++) {
-                add('shelf',post(i)+t,level(j),z,post(i+1)-post(i)-t,t,d-z,board,j===0 || j===n?'screw':'pin')
+                add('shelf',post(i)+t,level(j),z,post(i+1)-post(i)-t,t,d-z,board,j===0 || j===n || (bookcase && j===1)?'screw':'pin')
             }
             if(back && steps) add('back',post(i),0,0,post(i+1)-post(i)+(i===columns-1?t:0),level(n)+t,t,board,'screw','all')
         }
@@ -99,6 +113,7 @@ export function bounds(parts) {
 
 export function overlaps(a,b) {
     if(!Object.entries(axes).every(([k,s])=>a[k]<b[k]+b[s] && b[k]<a[k]+a[s])) return false
+    if((shaped(a)||shaped(b)) && !frontsOverlap(a,b)) return false
     return (!a.contour && !b.contour) || footprintsOverlap(a,b)
 }
 
@@ -171,14 +186,29 @@ export function fillOpening(parts,type,x,y,thickness,board,count) {
 }
 
 export function cut(p) {
+    if(shaped(p)) {
+        const hex=p.type==='hex'
+        const length=hex?p.width/2:Math.ceil(Math.hypot(p.width,p.rise))
+        const count=hex?6:1
+        const edge={none:0,front:length,three:length+p.depth*2,all:2*(length+p.depth)}[p.edge]
+        return {length,width:p.depth,thickness:p.gauge,edge:edge*count,area:length*p.depth*count,count}
+    }
     const length=p.type==='side'?p.height:p.width
     const width=p.type==='back'?p.height:p.depth
     const shape=profile(p)
     const edge=shape?.edge?.[p.edge]??{none:0,front:length,three:length+width*2,all:2*(length+width)}[p.edge]
-    return {length,width,thickness:p[thicknessKey[p.type]],edge,area:shape?.area??length*width}
+    return {length,width,thickness:p[thicknessKey[p.type]],edge,area:shape?.area??length*width-(p.notch?p.notch.height*p.notch.depth:0)}
 }
 
-export function estimate({parts,markup,modules=[]},catalog,spec=specification(buildOpenings(parts,modules).fitted)) {
+export function estimate({parts,markup,modules=[],support},catalog,spec) {
+    if(!spec) {
+        const layout=buildOpenings(parts,modules)
+        const fittings=equipment({parts,support},bounds(parts),layout)
+        parts=fittings.panels
+        spec=specification(layout.fitted)
+        spec.items.push(...fittings.items)
+        spec.cuts.push(...fittings.cuts)
+    }
     const areas=new Map(), mounts=new Map()
     let edges=0
     function boardArea(board,thickness,area,edge) {

@@ -1,7 +1,18 @@
+import {cabinetBounds,slidingLayout,sectionAccess,slidingEstimate} from './sliding-model.js'
+import {planLighting} from './wardrobe-light.js'
+import {attachEnds} from './wardrobe-ends.js'
+
 export const defaults = {
     width: 1500, height: 2100, depth: 560, thickness: 16,
     sections: [{shelves: 3, rail: false, drawers: 2}, {shelves: 2, rail: true}, {shelves: 3, rail: false}],
     body: 'oak', front: 'cashmere', hinge: 'soft', handle: 'black', markup: 40
+}
+
+export function emptyCabinet(initial,{width,height,depth,thickness,bays,leaves}) {
+    const project={...initial,width:Number(width),height:Number(height),depth:Number(depth),thickness:Number(thickness),
+        sections:Array.from({length:Number(bays)},()=>({shelves:0,rail:false,drawers:0,innerDrawers:!!initial.sliding}))}
+    if(initial.sliding) project.sliding={...initial.sliding,leaves:Array.from({length:Number(leaves)},()=>['front'])}
+    return project
 }
 
 // Round boundaries, not individual widths, so the last section ends at the side panel.
@@ -44,6 +55,7 @@ export function sectionDefaults(bay = {shelves:3,rail:false}) {
         railHeight: bay.railHeight == null ? null : Number(bay.railHeight),
         upper:bay.upper ? {...bay.upper,level:Number(bay.upper.level),count:Number(bay.upper.count),span:Number(bay.upper.span)} : null,
         lower:bay.lower ? {...bay.lower,level:Number(bay.lower.level),count:Number(bay.lower.count),span:Number(bay.lower.span)} : null,
+        paired:Boolean(Number(bay.paired)),
         doorSplits:(bay.doorSplits??[]).map(Number),
         extraMirrors: (bay.extraMirrors??[]).map(m=>m && Object.fromEntries(Object.entries(m).map(([k,v])=>[k,v==null?null:Number(v)]))),
         extraBlocks: (bay.extraBlocks??[]).map(b=>({
@@ -70,10 +82,11 @@ export function mirrorForDoor(mirror, doorWidth, doorHeight) {
     return {width,height,left,top,fits}
 }
 
-export function openingWidths({width, thickness, sections}) {
+export function openingWidths(settings,bounds=cabinetBounds(settings)) {
+    const {thickness,sections}=settings
     const fixed = sections.reduce((sum,b) => sum + (b.width ?? 0), 0)
     const free = sections.filter(b => b.width == null).length
-    const available = width - (sections.length + 1) * thickness - fixed
+    const available = bounds.width - (sections.length - 1) * thickness - fixed
     if (!free || available < free * 10) {
         throw new RangeError('Ширины не хватает. Уменьшите закреплённые секции или нажмите «Поровну».')
     }
@@ -115,8 +128,8 @@ export function drawerSpan(section) {
     return section.drawers ? drawerHeights(section).reduce((sum,n)=>sum+n+2,2) : 0
 }
 
-// Keep the neighbours fixed. A block on the cabinet floor shares its bottom
-// panel, whereas a raised block needs its own panel of thickness t.
+// Only a block seated on an existing board shares it. At room level
+// (floor = 0) the block has its own base, just like a raised block.
 export function blockMovement(bay, group, h, t) {
     const floor=h-bay.floor
     const lower=group.base-group.below
@@ -128,9 +141,11 @@ export function blockMovement(bay, group, h, t) {
         else min=Math.max(min,axis+13)
     }
     const ranges=[]
-    if(min===floor && max+t>=floor) ranges.push([floor,floor])
-    if(max>=Math.max(min,floor+1)) ranges.push([Math.max(min,floor+1),max])
-    const gap=(base,side)=>side==='below'?base-lower:upper-base-group.span-(base===floor?t:2*t)
+    const hasBase=bay.hasBase??(floor>0)
+    if(hasBase && min===floor && max+t>=floor) ranges.push([floor,floor])
+    const first=Math.max(min,hasBase?floor+1:0)
+    if(max>=first) ranges.push([first,max])
+    const gap=(base,side)=>side==='below'?base-lower:upper-base-group.span-(hasBase && base===floor?t:2*t)
     return {
         clamp(base) {
             const choices=ranges.map(([lo,hi])=>Math.max(lo,Math.min(hi,base)))
@@ -294,21 +309,114 @@ export function suggestSplit(bay,h) {
     return null
 }
 
+export function faceLayout(face,options,settings) {
+    const drawer=face.frontWidth!=null
+    const width=drawer?face.frontWidth:face.doorWidth
+    const height=face.height
+    const opening=drawer?'drawer':options.opening??(face.hingeLeft?'left':'right')
+    const drop=opening==='down'
+    const kind=options.kind??'bar'
+    const vertical=(options.axis??(drawer||drop?'horizontal':'vertical'))==='vertical'
+    const length=kind==='knob'?Math.min(24,width,height):Number(options.length??Math.max(1,Math.min(160,Math.floor((vertical?height:width)*.6))))
+    const across=kind==='knob'?length:Math.min(10,width,height)
+    const w=vertical?across:length,h=vertical?length:across
+    const clamp=(v,size,limit)=>Math.max(size/2,Math.min(limit-size/2,Math.round(v)))
+    const edge=Math.min(49,width*.32)
+    const x=options.x!=null?Number(options.x):clamp(drawer||drop?width/2:opening==='left'?width-edge:edge,w,width)
+    const y=options.y!=null?Number(options.y):clamp(drawer?height/2:drop?45:Math.min(height*.7,Math.max(height*.3,settings.height-face.y-1030)),h,height)
+    const visible=kind!=='none' && kind!=='push'
+    const fits=!visible || ([options.x,options.y,kind==='knob'?null:options.length].every(v=>v==null||Number.isInteger(Number(v))) && length>0 && x>=w/2 && x+w/2<=width && y>=h/2 && y+h/2<=height)
+    return {opening,kind,vertical,length,x,y,w,h,visible,fits,finish:options.finish??settings.handle}
+}
+
+// Sketch only. Index a partition by its centre so fittings on both sides
+// share the same exclusion zones. Coordinates here run down from the roof.
+function planHinges(units,t,ends) {
+    const zones=new Map()
+    const support=(unit,left)=>{
+        const x=left?unit.x-t/2:unit.x+unit.width+t/2
+        if(!zones.has(x)) zones.set(x,[])
+        return zones.get(x)
+    }
+    for(const unit of units) {
+        const obstacles=unit.positions.map(y=>[y-30,y+t+30])
+        for(const b of unit.barriers??[]) obstacles.push([b.top-30,b.bottom+30])
+        if(!unit.barriers) obstacles.push([unit.top-30,unit.top+t+30])
+        for(const left of [true,false]) support(unit,left).push(...obstacles)
+    }
+    for(const end of Object.values(ends)) {
+        if(end.inner) continue
+        const x=end.left?t/2:end.x-t/2
+        const taken=zones.get(x)
+        if(taken) for(const b of end.boards) taken.push([b.y-30,b.y+t+30])
+    }
+    for(const unit of units) for(const door of unit.doors) {
+        if(!door.hinges || door.mountError) continue
+        const taken=support(unit,door.hingeLeft)
+        const {height,y,hinges}=door
+        const margin=Math.min(100,Math.round(height/4))
+        const offsets=[]
+        // Prefer even spacing, with one hinge in each band of the leaf.
+        for(let i=0;i<hinges;i++) {
+            const target=y+margin+Math.round((height-2*margin)*i/(hinges-1))
+            const low=y+Math.max(50,Math.ceil(height*i/hinges))
+            const high=y+Math.min(height-50,Math.floor(height*(i+1)/hinges))
+            let ranges=low<=high?[[low,high]]:[]
+            for(const [a,b] of taken) {
+                ranges=ranges.flatMap(([l,r])=>[[l,Math.min(r,a)],[Math.max(l,b),r]]).filter(([l,r])=>l<=r)
+            }
+            if(!ranges.length) break
+            const best=ranges.map(([l,r])=>Math.max(l,Math.min(r,target)))
+                .sort((a,b)=>Math.abs(a-target)-Math.abs(b-target))[0]
+            offsets.push(best-y)
+            taken.push([best-70,best+70])
+        }
+        door.hingeOffsets=offsets.length===hinges?offsets:[]
+    }
+}
+
 export function buildModel(settings, editedShelf = {}) {
-    const {width:w, height:h, depth:d, thickness:t, sections} = settings
+    const {width:w, height:h, depth, thickness:t, sections} = settings
+    const bounds=cabinetBounds(settings)
+    const {fit,ceiling:headroom}=bounds
+    if([...Object.values(fit.clearance),...Object.values(fit.filler)].some(v=>!Number.isSafeInteger(v)||v<0||v>10000)) {
+        throw new RangeError('Зазоры и доборы задаются целыми миллиметрами от 0 до 10 000.')
+    }
+    if(fit.active && (bounds.width<(sections.length-1)*t+10*sections.length || bounds.height<10)) {
+        throw new RangeError('Зазоры и доборы занимают слишком много места. Уменьшите отступы или увеличьте нишу.')
+    }
+    const sliding=settings.kind==='sliding'?slidingLayout(settings,bounds):null
+    const d=sliding?.usable??depth
     const n = sections.length
-    const plinth = 80
-    const bottom = h - plinth - t
+    const {plinth,gaps}=bounds
+    if(Object.values(gaps).some(v=>!Number.isInteger(v)||v<1||v>=t)) {
+        throw new RangeError('Краевые зазоры фасадов — от 1 до '+(t-1)+' мм. Для автоматического расчёта очистите поле.')
+    }
+    const builtIn=settings.builtIn && !sliding
+    const posts=[]
+    if(builtIn) {
+        for(const side of ['left','right']) {
+            if(bounds[side]) continue
+            if(depth<200) throw new RangeError('Для передней и задней монтажных стоек нужна глубина от 200 мм. Увеличьте глубину или верните боковины.')
+            posts.push({side,x:side==='left'?fit.left:w-fit.right-t,depth:100})
+        }
+    }
+    const inset=Number(settings.inset??Math.min(35,depth-t))
+    if(!Number.isInteger(plinth)||plinth<0||bounds.height<=0) throw new RangeError('Проверьте высоту цоколя.')
+    if(plinth && (!Number.isInteger(inset)||inset<0||inset>depth-t)) throw new RangeError('Утопление цоколя от переднего края корпуса — 0–'+(depth-t)+' мм.')
+    const bottom = h - bounds.floor
+    const frontTop=fit.top+gaps.top,frontBottom=h-fit.bottom-plinth-gaps.bottom
+    if(builtIn && frontBottom<=frontTop) throw new RangeError('После вычета зазоров и доборов нет места для фасада.')
     const lowers=[],owners=Array(n).fill(null)
     sections.forEach(({lower},start)=>{
         if(!lower) return
         const {span,level,type,count}=lower
         const last=start+span-1
         if(!Number.isInteger(span)||span<2||last>=n||owners[start]) throw new RangeError('Для общего низа выберите свободные соседние секции.')
-        const clear=level-t/2-plinth-t
+        const clear=level-t/2-bounds.floor
         const drawers=type==='drawers'
         if(!['open','doors','drawers'].includes(type)||!Number.isInteger(count)||count<(drawers?1:0)||count>(drawers?12:8)) throw new RangeError('Проверьте наполнение общего низа.')
-        if(!Number.isInteger(level)||level>h-t*1.5-10||clear<Math.max(10,drawers?count*60:count*(t+1)+1)) throw new RangeError('Секция '+(start+1)+'. Проверьте высоту и количество элементов общего низа.')
+        if(!Number.isInteger(level)||level>h-headroom-t/2-10||clear<Math.max(10,drawers?count*60:count*(t+1)+1)) throw new RangeError('Секция '+(start+1)+'. Проверьте высоту и количество элементов общего низа.')
         const group={start,last,level,type,count,clear,top:h-level-t/2,doors:[],positions:[],drawers:[]}
         lowers.push(group)
         owners.fill(group,start,last+1)
@@ -323,54 +431,69 @@ export function buildModel(settings, editedShelf = {}) {
             !Number.isInteger(clear)||clear<Math.max(10,count*(t+1)+1)) {
             throw new RangeError('Секция '+(start+1)+'. Проверьте чистую высоту антресоли и количество полок.')
         }
-        const top=t+clear
+        const top=headroom+clear
         const group={start,last,clear,type,count,top,level:h-top-t/2,doors:[],positions:[],drawers:[],upper:true}
         uppers.push(group)
         upperOwners.fill(group,start,last+1)
     })
     const shared=[...lowers,...uppers]
-    const widths = openingWidths(settings)
+    const widths = openingWidths(settings,bounds)
     const parts = []
-    function add(name, length, width, count, edge, material = 'body') {
+    function add(name, length, width, count, edge, material = 'body', decor = material==='body'?settings.interior:null) {
         if (!count) return
-        const part = parts.find(p => p.name === name && p.length === length && p.width === width)
+        const part = parts.find(p => p.name === name && p.length === length && p.width === width && p.material===material && p.decor===(decor||null))
         if (part) part.count += count
-        else parts.push({name, length, width, count, edge, material})
+        else parts.push({name, length, width, count, edge, material,decor:decor||null})
     }
-    add('Боковина',h,d,2,h)
-    add('Крышка и дно',w-2*t,d,2,w-2*t)
+    const trimNames={left:'левый',right:'правый',top:'верхний',bottom:'нижний'}
+    for(const {side,length,size} of fit.strips) {
+        parts.push({name:'Добор '+trimNames[side],length,width:size,count:1,edge:2*(length+size),material:'front',decor:fit.board,trim:true})
+    }
+    if(settings.leftBoard || settings.rightBoard || !bounds.left || !bounds.right) {
+        if(bounds.left) add('Боковина левая',fit.height,depth,1,fit.height,'body',settings.leftBoard||null)
+        if(bounds.right) add('Боковина правая',fit.height,depth,1,fit.height,'body',settings.rightBoard||null)
+    } else add('Боковина',fit.height,depth,2,fit.height,'body',null)
+    for(const post of posts) add('Монтажная стойка · '+(post.side==='left'?'слева':'справа'),fit.height,post.depth,2,fit.height,'body',null)
+    if(bounds.top && bounds.bottom) add('Крышка и дно',bounds.width,depth,2,bounds.width,'body',null)
+    else if(bounds.top || bounds.bottom) add(bounds.top?'Крышка':'Дно',bounds.width,depth,1,bounds.width,'body',null)
     for(let i=1;i<n;i++) {
-        const head=upperOwners[i] && upperOwners[i]===upperOwners[i-1]?upperOwners[i].top+t:t
+        const head=upperOwners[i] && upperOwners[i]===upperOwners[i-1]?upperOwners[i].top+t:headroom
         const length=(owners[i] && owners[i]===owners[i-1]?owners[i].top:bottom)-head
         add('Перегородка',length,d,1,length)
     }
-    add('Цоколь',w-2*t,plinth,1,w-2*t)
-    add('Задняя стенка',h-plinth,w,1,0,'back')
+    if(plinth) add('Цоколь',bounds.width,plinth,1,bounds.width,'body',settings.plinthBoard||null)
+    if(bounds.back) add('Задняя стенка',fit.height-plinth,fit.width,1,0,'back')
 
-    let x = t, doorX = 2
+    let x = bounds.start, doorX = fit.left+gaps.left
     const bays = sections.map((input,i) => {
         const section = sectionDefaults(input)
         const upper=upperOwners[i]
-        const ceiling=upper?upper.top+t:t
+        const ceiling=upper?upper.top+t:headroom
         const lower=owners[i]
-        const floor=lower?lower.level+t/2:plinth+t
+        const floor=lower?lower.level+t/2:bounds.floor
+        const hasBase=!!(lower||bounds.bottom)
         const bottom=h-floor
         if(upper && bottom-ceiling<10) throw new RangeError('Секция '+(i+1)+'. Уменьшите высоту антресоли или общего низа.')
-        const frontEnd=lower?h-lower.level-1:h-plinth-2
+        const frontEnd=lower?h-lower.level-1:frontBottom
         const {shelves,rail,drawers} = section
         const width = widths[i]
         // The meeting line of neighbouring fronts follows the divider centre.
-        const right = i===n-1 ? w-2 : x+width+t/2-1
+        const right = i===n-1 ? w-fit.right-gaps.right : x+width+t/2-1
         const doorWidth = right-doorX
         const blocks=(drawers?[section,...section.extraBlocks]:[]).map((group,id)=>{
             const fronts=drawerHeights(group)
             if(!group.drawers || fronts.length!==group.drawers || fronts.some(n=>!Number.isInteger(n)||n<56)) throw new RangeError('Секция '+(i+1)+'. Блок '+(id+1)+'. Высота фасада — целое число от 56 мм.')
             const span=drawerSpan(group)
             const base=group.drawerBase??floor
-            const raised=base>floor
+            // A block on the room floor needs a base even without a cabinet bottom.
+            const raised=base>floor || !hasBase
             const top=h-base-span-t-(raised?t:0)
             if(!Number.isInteger(base)||base<floor||top<ceiling) throw new RangeError('Секция '+(i+1)+'. Блок '+(id+1)+'. Проверьте высоту и положение ящиков.')
-            return {id,inner:group.innerDrawers,fronts,span,base,raised,top,bottom:h-base}
+            // External fronts on the floor line up with the adjacent doors.
+            // Keep the 2 mm reveal independent of the block's own base.
+            const aligned=!group.innerDrawers && (builtIn?base===floor:!raised)
+            const frontStart=aligned?frontEnd+2-span:top+t
+            return {id,inner:group.innerDrawers,fronts,span,base,raised,top,bottom:h-base,frontStart}
         }).sort((a,b)=>a.top-b.top)
         for(let j=1;j<blocks.length;j++) {
             const a=blocks[j-1],b=blocks[j]
@@ -379,14 +502,14 @@ export function buildModel(settings, editedShelf = {}) {
         const span=blocks[0]?.span??0
         const innerDrawers=blocks.some(g=>g.inner)
         const doors=[]
-        let cursor=upper?upper.top+t/2+1:2
+        let cursor=upper?upper.top+t/2+1:frontTop
         function addDoor(end) {
-            if(end>cursor) doors.push({y:cursor,height:end-cursor})
+            if(!sliding && end>cursor) doors.push({y:cursor,height:end-cursor})
         }
         for(const group of blocks) {
             if(group.inner) continue
-            addDoor(group.raised?group.top+t:frontEnd-group.span)
-            cursor=group.raised?group.bottom-t:frontEnd
+            addDoor(group.frontStart-(!builtIn && !group.raised?2:0))
+            cursor=group.base>floor?group.bottom-t:frontEnd
         }
         addDoor(frontEnd)
         for(const level of section.doorSplits) {
@@ -398,13 +521,24 @@ export function buildModel(settings, editedShelf = {}) {
             const d=doors[j]
             doors.splice(j,1,{y:d.y,height:y-1-d.y},{y:y+1,height:d.y+d.height-y-1})
         }
+        if(section.paired) {
+            const left=Math.floor((doorWidth-2)/2)
+            if(left<1) throw new RangeError('Для двух дверей требуется более широкая секция.')
+            const rows=doors.splice(0)
+            for(const row of rows) doors.push(
+                {...row,doorX,doorWidth:left,hingeLeft:true},
+                {...row,doorX:doorX+left+2,doorWidth:doorWidth-left-2,hingeLeft:false})
+        }
         doors.forEach((d,j)=>{
+            d.doorWidth??=doorWidth
+            d.doorX??=doorX
+            d.hingeLeft??=i<n/2
+            d.id='s'+i+'d'+j
             d.key='door'+i+'-'+j
             const glass=j===0?section.mirror:section.extraMirrors[j-1]
-            d.mirror=mirrorForDoor(glass,doorWidth,d.height)
-            add('Фасад',d.height,doorWidth,1,2*(doorWidth+d.height),'front')
+            d.mirror=mirrorForDoor(glass,d.doorWidth,d.height)
         })
-        const {height:doorHeight,mirror}=doors[0]
+        const {height:doorHeight,mirror}=doors[0]??{}
         // A joint fixes the centre plane of a full-depth shelf. Keep these out
         // of shelfHeights so editing loose shelves cannot detach a joint.
         const dividers=section.doorSplits.map(level=>({
@@ -423,19 +557,20 @@ export function buildModel(settings, editedShelf = {}) {
         const gapStarts=positions.map(above)
         gapStarts.push(positions.length?positions.at(-1)+t:ceiling)
         const lastEnd=below(gapStarts.at(-1))
-        const gaps = [...positions,lastEnd].map((y,j)=>y-gapStarts[j])
+        const shelfGaps = [...positions,lastEnd].map((y,j)=>y-gapStarts[j])
         for(const group of blocks) {
             group.above=group.top-above(group.top)
             group.below=below(group.bottom)-group.bottom
         }
         const bay = {x, width, lower, upper, ceiling, doorWidth, doors, dividers, barriers, thickness:t, fixedRod:section.railHeight!=null, fixedShelves:section.shelfHeights!=null, doorSplits:section.doorSplits, doorHeight, doorX, positions, rodY, end,
-            heights, gaps, gapStarts, mirror, innerDrawers, block, blocks, floor:bottom, span,
+            heights, gaps:shelfGaps, gapStarts, mirror, innerDrawers, block, blocks, floor:bottom, hasBase, span,
             rodLength:rail ? width-6 : 0, drawers:[], hingeLeft:i<n/2}
         add('Полка на стыке фасадов',width,d,dividers.length,width)
         add('Полка',width-2,d-20,shelves,width-2)
         for(const group of blocks) {
             const {span,fronts,top:end,inner:innerDrawers}=group
-            const doorKey=innerDrawers?doors.find(d=>d.y<=end && d.y+d.height>=group.bottom).key:null
+            const doorKeys=innerDrawers?doors.filter(d=>d.y<=end+t && d.y+d.height>=end+t+span).map(d=>d.key):[]
+            const doorKey=doorKeys[0]??null
             const drawers=fronts.length
             group.first=bay.drawers.length
             // Side spacers leave room for the open door. Recess the pull behind the closed leaf.
@@ -451,18 +586,18 @@ export function buildModel(settings, editedShelf = {}) {
             if(group.raised) add('Полка под ящиками',width,d,1,width)
             if(innerDrawers) add('Проставка под направляющие',span,length,2,span)
             add('Дно ящика',length,boxWidth,drawers,0,'back')
-            let y=innerDrawers||group.raised?end+t:frontEnd+2-span
+            let y=group.frontStart
             for (let j=0;j<drawers;j++) {
                 const height = fronts[j]
                 const boxHeight = height+(j===drawers-1?4:2)-40
                 add('Боковина ящика',length,boxHeight,2,length)
                 add('Стенка ящика',boxWidth-2*t,boxHeight,2,boxWidth-2*t)
-                bay.drawers.push({inner:innerDrawers,doorKey,y:y+2,height,boxY:y+7,boxWidth,boxHeight,length,frontWidth,
+                bay.drawers.push({id:'s'+i+'b'+group.id+'r'+j,inner:innerDrawers,doorKey,doorKeys,y:y+2,height,boxY:y+7,boxWidth,boxHeight,length,frontWidth,
                     frontX:innerDrawers?x+spacer+2:doorX,frontZ:innerDrawers?recess:-t-2})
-                add(innerDrawers?'Фасад внутреннего ящика':'Фасад ящика',height,frontWidth,1,2*(height+frontWidth),innerDrawers?'body':'front')
                 y+=height+2
             }
         }
+        if(sliding) bay.access=sectionAccess(sliding,bay,bounds.start)
         x += width+t
         doorX = right+2
         return bay
@@ -471,12 +606,12 @@ export function buildModel(settings, editedShelf = {}) {
         const first=bays[g.start],last=bays[g.last]
         const width=last.x+last.width-first.x
         const frontWidth=last.doorX+last.doorWidth-first.doorX
-        const y=g.upper?2:h-g.level+1
-        const height=g.upper?h-g.level-3:g.level-plinth-3
+        const y=g.upper?frontTop:h-g.level+1
+        const height=g.upper?h-g.level-y-1:frontBottom-y
         Object.assign(g,{x:first.x,width,doorX:first.doorX,doorWidth:frontWidth})
         add(g.upper?'Дно антресоли':'Общая горизонтальная перегородка',width,d,1,width)
         if(g.type!=='drawers') {
-            for(let k=1;k<=g.count;k++) g.positions.push((g.upper?0:g.top)+Math.round((g.clear+t)*k/(g.count+1)))
+            for(let k=1;k<=g.count;k++) g.positions.push((g.upper?headroom-t:g.top)+Math.round((g.clear+t)*k/(g.count+1)))
             add(g.upper?'Полка антресоли':'Полка общего отделения',width-2,d-20,g.count,width-2)
             if(g.type==='doors') {
                 const config=sections[g.start][g.upper?'upper':'lower']
@@ -486,8 +621,7 @@ export function buildModel(settings, editedShelf = {}) {
                 for(const [k,a] of widths.entries()) {
                     if(a<1) throw new RangeError('Уменьшите число дверей общего отделения или увеличьте ширину секций.')
                     const mirror=mirrorForDoor(config.mirrors?.[k],a,height)
-                    g.doors.push({mirror,key:'door'+(n+j)+'-'+k,y,height,doorX,doorWidth:a,hingeLeft:k<widths.length/2})
-                    add(g.upper?'Фасад антресоли':'Фасад общего отделения',height,a,1,2*(height+a),'front')
+                    g.doors.push({id:(g.upper?'u':'l')+g.start+'d'+k,mirror,key:'door'+(n+j)+'-'+k,y,height,doorX,doorWidth:a,hingeLeft:k<widths.length/2})
                     doorX+=a+2
                 }
             }
@@ -500,23 +634,117 @@ export function buildModel(settings, editedShelf = {}) {
             const offset=Math.round((height+2)*k/g.count)
             const a=divide(height+2,g.count,k)-2
             const boxHeight=divide(g.clear,g.count,k)-40
-            g.drawers.push({inner:false,frontX:first.doorX,frontZ:-t-2,frontWidth,y:y+offset,height:a,
+            g.drawers.push({id:'l'+g.start+'r'+k,inner:false,frontX:first.doorX,frontZ:-t-2,frontWidth,y:y+offset,height:a,
                 boxY:g.top+t+Math.round(g.clear*k/g.count)+7,boxWidth,boxHeight,length})
-            add('Фасад общего ящика',a,frontWidth,1,2*(a+frontWidth),'front')
             add('Боковина ящика',length,boxHeight,2,length)
             add('Стенка ящика',boxWidth-2*t,boxHeight,2,boxWidth-2*t)
         }
     }
     const units=[...bays,...shared]
+    // Runners and rod sockets need a mounting plane between the two uprights.
+    for(const post of posts) {
+        const ranges=[]
+        for(const unit of units) {
+            if(post.side==='left'?unit.x!==bounds.start:unit.x+unit.width!==w-bounds.end) continue
+            for(const block of unit.blocks??[]) ranges.push([block.top,block.bottom])
+            if(!unit.blocks && unit.drawers.length) ranges.push([unit.top,bottom])
+            if(unit.rodY) ranges.push([Math.max(fit.top,unit.rodY-50),Math.min(h-fit.bottom,unit.rodY+50)])
+        }
+        post.inserts=[]
+        const width=depth-2*post.depth
+        if(!width) continue
+        for(const [top,end] of ranges.sort((a,b)=>a[0]-b[0])) {
+            const last=post.inserts.at(-1)
+            if(last && last.end>=top) last.end=Math.max(last.end,end)
+            else post.inserts.push({top,end})
+        }
+        for(const {top,end} of post.inserts) add('Вставка между стойками под фурнитуру',end-top,width,1,0,'body',null)
+    }
     const leaves=units.flatMap(b=>b.doors)
-    const hinges=leaves.reduce((sum,{height})=>sum+(height>2000?5:height>1500?4:height>900?3:2),0)
+    const faces=[]
+    for(const [i,unit] of units.entries()) {
+        const shared=i>=n
+        const title=shared?(unit.upper?'Антресоль ':'Общий низ ')+(unit.start+1)+'–'+(unit.last+1):'Секция '+(i+1)
+        for(const [drawer,rows] of [[false,unit.doors],[true,unit.drawers]]) {
+            rows.forEach((f,j)=>{
+                const opts=settings.faces?.[f.id]??{}
+                f.motionKey=drawer?'box'+i+'-'+j:f.key
+                f.label=title+' · '+(drawer?(f.inner?'внутр. ящик ':'ящик '):'дверь ')+(j+1)
+                f.layout=faceLayout(f,opts,settings)
+                f.hingeLeft=f.layout.opening!=='right'
+                if(!drawer && builtIn) {
+                    const left=f.doorX===unit.doorX
+                    const right=f.doorX+f.doorWidth===unit.doorX+unit.doorWidth
+                    const down=!!bounds.bottom || f.y+f.height<frontBottom
+                    f.support={left,right,down}
+                    const direction=f.layout.opening
+                    if(!f.support[direction]) {
+                        f.mountError=direction==='down'?'Нет дна под откидным фасадом. Верните дно или смените открывание.'
+                            :!left && !right?'У средней двери нет стойки. Оставьте две двери или выберите откидную при наличии опоры снизу.'
+                            :'На стыке створок нет стойки. Выберите петли с внешнего края пары.'
+                    } else if(direction==='down') {
+                        f.mount=f.y+f.height===frontBottom?'На дно':'На горизонтальную перегородку'
+                    } else {
+                        const outer=direction==='left'?unit.x===bounds.start:unit.x+unit.width===w-bounds.end
+                        f.halfOverlay=!outer
+                        f.overlay=outer?t-gaps[direction]:t/2-1
+                        f.wallHinge=outer && !bounds[direction]
+                        f.mount=outer?(bounds[direction]?'Боковина':'Передняя стойка')+' · накладные':'Перегородка · полунакладные'
+                    }
+                }
+                f.decor=opts.board||(f.inner?settings.interior||settings.body:settings.front)
+                const width=f.frontWidth??f.doorWidth
+                const name=drawer?(f.inner?'Фасад внутреннего ящика':shared?'Фасад общего ящика':'Фасад ящика')
+                    :unit.upper && shared?'Фасад антресоли':shared?'Фасад общего отделения':'Фасад'
+                add(name,f.height,width,1,2*(width+f.height),f.inner?'body':'front',opts.board||(f.inner?settings.interior:null))
+                faces.push(f)
+            })
+        }
+    }
+    const drops=leaves.filter(f=>f.layout.opening==='down').length
+    let hinges=0,halfOverlay=0
+    for(const leaf of leaves) {
+        if(leaf.layout.opening==='down') continue
+        leaf.hinges=leaf.height>2000?5:leaf.height>1500?4:leaf.height>900?3:2
+        hinges+=leaf.hinges
+        if(leaf.halfOverlay) halfOverlay+=leaf.hinges
+    }
     const shelves = units.reduce((total,b) => total+b.positions.length,0)
     const rods = bays.filter(b=>b.rodY)
     const slides = units.reduce((total,b)=>total+b.drawers.length,0)
     const fixedPanels = bays.reduce((n,b)=>n+b.barriers.length,0)
-    const hardware = {hinges, handles:leaves.length+slides, pin:shelves*4, socket:rods.length*2,slides,
-        rail:rods.reduce((total,b)=>total+b.rodLength,0)/1000, screw:8+4*(n-1)+4+(fixedPanels+shared.length)*4+slides*8}
-    return {w,h,d,t,plinth,bottom,bays,lowers,uppers,shared,units,parts,hardware}
+    const hardware = {hinges, handles:faces.filter(f=>f.layout.visible).length,push:faces.filter(f=>f.layout.kind==='push').length,drops, pin:shelves*4, socket:rods.length*2,slides,
+        rail:rods.reduce((total,b)=>total+b.rodLength,0)/1000, screw:8+4*(n-1)+(plinth?4:0)+(fixedPanels+shared.length)*4+slides*8}
+    if(settings.builtIn) {
+        // Two fixings per end. At the niche replace board joints and shelf pins
+        // with angle brackets. Shared compartments can terminate a partition.
+        const ends=unit=>Number(unit.x===fit.left)+Number(unit.x+unit.width===w-fit.right)
+        const outerEnds=Number(bounds.start===fit.left)+Number(bounds.end===fit.right)
+        if(builtIn) hardware.halfOverlay=halfOverlay
+        const horizontal=Number(!!bounds.top)+Number(!!bounds.bottom)+Number(!!plinth)
+        const loose=units.reduce((sum,b)=>sum+b.positions.length*ends(b),0)
+        let wallEnds=horizontal*outerEnds
+        let joints=horizontal*(2-outerEnds)
+        for(let i=1;i<n;i++) {
+            for(const [groups,panel] of [[upperOwners,bounds.top],[owners,bounds.bottom]]) {
+                if(panel || (groups[i] && groups[i]===groups[i-1])) joints++
+                else wallEnds++
+            }
+        }
+        for(const unit of units) {
+            const fixed=unit.blocks?unit.blocks.reduce((sum,b)=>sum+(b.raised?2:1),0)+unit.dividers.length:1
+            wallEnds+=fixed*ends(unit)
+            joints+=fixed*(2-ends(unit))
+        }
+        hardware.screw=joints*2+slides*8
+        hardware.pin-=loose*2
+        hardware.angle=(wallEnds+loose)*2
+    }
+    const model={w,h,d:depth,t,bounds,posts,sliding,plinth,inset,faces,bottom,bays,lowers,uppers,shared,units,parts,hardware,builtIn:!!settings.builtIn}
+    attachEnds(model,settings)
+    if(builtIn||(!sliding&&settings.ends)) planHinges(units,t,model.ends)
+    model.lighting=planLighting(model,settings.lighting)
+    return model
 }
 
 export function estimate(model, settings, catalog) {
@@ -528,28 +756,56 @@ export function estimate(model, settings, catalog) {
         lines.push({name:label || item.name, quantity, unit:unit || item.unit, price, sum:Math.round(price*quantity)})
     }
     const areas = {body:0,front:0,back:0}
-    let edge = 0
+    const extras=new Map()
+    let edge = 0,trimArea=0
     for (const p of model.parts) {
-        areas[p.material] += p.length*p.width*p.count/1e6
+        const area=p.length*p.width*p.count/1e6
+        if(p.trim) trimArea+=area
+        else if(p.decor && p.decor!==settings[p.material]) extras.set(p.decor,(extras.get(p.decor)??0)+area)
+        else areas[p.material]+=area
         edge += p.edge*p.count
     }
     for (const key of ['body','front']) {
         const board = boards[settings[key]]
         line(board,areas[key],'м²',(key==='body'?'Корпус · ':'Фасады · ')+board.name,settings.thickness===18?1.12:1)
     }
+    for(const [key,area] of extras) line(boards[key],area,'м²','Детали · '+boards[key].name,settings.thickness===18?1.12:1)
+    if(trimArea) {
+        const decor=boards[model.bounds.fit.board]
+        line(decor,trimArea,'м²','Доборы · '+decor.name,settings.thickness===18?1.12:1)
+    }
     line(items.back,areas.back)
     line(items.edge,edge/1000)
+    const hardwareStart=lines.length
+    if(model.sliding) slidingEstimate(model.sliding,settings,catalog,line)
     const mirrorArea = model.units.flatMap(b=>b.doors).reduce((sum,{mirror})=>sum+(mirror?.fits ? mirror.width*mirror.height : 0),0)
     line(items.mirror,mirrorArea/1e6)
     const {hardware} = model
-    line(hinges[settings.hinge],hardware.hinges,'шт.')
-    line(handles[settings.handle],hardware.handles,'шт.')
-    for (const key of ['rail','socket','pin','screw']) line(items[key],hardware[key])
+    const hinge=hinges[settings.hinge]
+    if(hardware.halfOverlay!=null && hinge) {
+        line(hinge,hardware.hinges-hardware.halfOverlay,'шт.',hinge.name+' · накладная')
+        line(hinge,hardware.halfOverlay,'шт.',hinge.name+' · полунакладная')
+    } else line(hinge,hardware.hinges,'шт.')
+    const pulls=new Map()
+    for(const {layout:p} of model.faces) if(p.visible) {
+        const key=p.kind+'-'+p.finish+'-'+p.length
+        if(!pulls.has(key)) pulls.set(key,{p,count:0})
+        pulls.get(key).count++
+    }
+    for(const {p,count} of pulls.values()) {
+        const item=handles[p.finish]
+        const name={bar:'Скоба',profile:'Рейлинг',knob:'Кнопка'}[p.kind]
+        line(item,count,'шт.',name+' '+p.length+' мм · '+(item.name??'').split(' · ').at(-1),p.kind==='knob'?.6:p.kind==='profile'?1.25:1)
+    }
+    line(items.push,hardware.push)
+    line(items.drop,hardware.drops)
+    for (const key of ['rail','socket','pin','screw','angle','bracket','hidden','backScrew']) line(items[key],hardware[key])
     const slidesByLength=new Map()
     for (const bay of model.units) for(const {length} of bay.drawers) {
         slidesByLength.set(length,(slidesByLength.get(length)??0)+1)
     }
     for(const [length,count] of slidesByLength) line(items.slides,count,'пар',items.slides.name+' '+length+' мм')
+    for(const [key,qty] of Object.entries(model.lighting?.items??{})) line(items[key],qty)
     const cost = lines.reduce((sum,row)=>sum+row.sum,0)
-    return {lines,cost,total:Math.round(cost*(1+settings.markup/100))}
+    return {lines,hardwareStart,cost,total:Math.round(cost*(1+settings.markup/100))}
 }

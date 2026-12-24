@@ -14,27 +14,122 @@ final class ShelfOpening
         $occupied = [];
         foreach ($modules as $i => $module) {
             try {
-                $cell = self::resolve($parts, $module['refs']);
-                foreach ($occupied as $other) {
-                    if (self::intersects($cell, $other)) {
-                        throw new InvalidArgumentException('Проём уже занят.');
+                $cell = isset($module['extraRefs'])
+                    ? self::doorSpan($parts, $module)
+                    : self::resolve($parts, $module['refs']);
+                foreach ($occupied as [$other, $otherModule]) {
+                    if (! self::intersects($cell, $other) || self::containsInterior($module, $otherModule)
+                        || self::containsInterior($otherModule, $module)) {
+                        continue;
+                    }
+                    throw new InvalidArgumentException('Проём уже занят.');
+                }
+                if ($module['kind'] === 'drawers') {
+                    foreach ($modules as $door) {
+                        if (self::containsInterior($door, $module)) {
+                            $cell['depth'] -= self::drawerInset($module);
+                            break;
+                        }
                     }
                 }
                 self::validateFronts($cell, $module);
-                $occupied[] = $cell;
+                $occupied[] = [$cell, $module];
             } catch (InvalidArgumentException $exception) {
                 throw new InvalidArgumentException('Наполнение №'.($i + 1).'. '.$exception->getMessage());
             }
         }
     }
 
-    private static function intersects(array $a, array $b): bool
+    private static function containsInterior(array $door, array $interior): bool
     {
-        return $a['x'] < $b['x'] + $b['width'] && $b['x'] < $a['x'] + $a['width']
-            && $a['y'] < $b['y'] + $b['height'] && $b['y'] < $a['y'] + $a['height'];
+        return isset($door['extraRefs']) && in_array($interior['kind'], ['open', 'drawers'], true)
+            && ($door['refs'] === $interior['refs'] || in_array($interior['refs'], $door['extraRefs'], true));
+    }
+
+    private static function drawerInset(array $module): int
+    {
+        $projection = 0;
+        foreach ($module['fronts'] as $front) {
+            $decor = match ($front['finish']) {
+                'slats', 'horizontal' => 8,
+                'mirror' => 4,
+                default => 0,
+            };
+            $handle = in_array($front['handle'], ['none', 'push'], true) ? 0 : 32;
+            $projection = max($projection, $decor + $handle);
+        }
+
+        return $module['thickness'] + 4 + $projection;
     }
 
     /** @return array{x:int,y:int,width:int,height:int,depth:int} */
+    private static function doorSpan(array $parts, array $module): array
+    {
+        if (! in_array($module['kind'], ['left', 'right', 'up', 'pair'], true)
+            || $module['inside'] || $module['back'] !== 'none') {
+            throw new InvalidArgumentException('Общими могут быть только дверцы. Полки и стенки задаются отдельно в каждом проёме.');
+        }
+        $tiles = [];
+        foreach ([$module['refs'], ...$module['extraRefs']] as $refs) {
+            $tiles[] = self::resolve($parts, $refs);
+        }
+        $front = $tiles[0]['front'];
+        $x = min(array_column($tiles, 'x'));
+        $y = min(array_column($tiles, 'y'));
+        $depth = min(array_column($tiles, 'depth'));
+        $right = $top = 0;
+        foreach ($tiles as $tile) {
+            if ($tile['front'] !== $front) {
+                throw new InvalidArgumentException('Передние края проёмов должны лежать в одной плоскости.');
+            }
+            $right = max($right, $tile['x'] + $tile['width']);
+            $top = max($top, $tile['y'] + $tile['height']);
+        }
+        $width = $right - $x;
+        $height = $top - $y;
+        if (max($width, $height) > 10000) {
+            throw new InvalidArgumentException('Превышены допустимые габариты общего фасада.');
+        }
+        $span = compact('x', 'y', 'width', 'height', 'depth');
+        foreach ($parts as $part) {
+            if ($part['type'] === 'back' || ! self::intersects($span, $part)) {
+                continue;
+            }
+            if ($front < $part['z'] + $part['depth']) {
+                throw new InvalidArgumentException('Перегородка выступает за плоскость дверцы.');
+            }
+            $left = max($x, $part['x']);
+            $bottom = max($y, $part['y']);
+            $tiles[] = [
+                'x' => $left, 'y' => $bottom,
+                'width' => min($right, $part['x'] + $part['width']) - $left,
+                'height' => min($top, $part['y'] + $part['height']) - $bottom,
+            ];
+        }
+        $remaining = $width * $height;
+        foreach ($tiles as $i => $tile) {
+            for ($j = 0; $j < $i; $j++) {
+                if (self::intersects($tiles[$j], $tile)) {
+                    throw new InvalidArgumentException('Выбранные проёмы или детали пересекаются.');
+                }
+            }
+            $remaining -= $tile['width'] * $tile['height'];
+        }
+        if ($remaining !== 0) {
+            throw new InvalidArgumentException('Выберите соседние проёмы, образующие прямоугольник без пропусков.');
+        }
+
+        return $span;
+    }
+
+    private static function intersects(array $a, array $b): bool
+    {
+        return $a['x'] < $b['x'] + $b['width'] && $b['x'] < $a['x'] + $a['width']
+            && $a['y'] < $b['y'] + $b['height'] && $b['y'] < $a['y'] + $a['height']
+            && ShelfEquipment::frontsOverlap($a, $b);
+    }
+
+    /** @return array{x:int,y:int,width:int,height:int,depth:int,front:int} */
     private static function resolve(array $parts, array $refs): array
     {
         $walls = [];
@@ -59,8 +154,8 @@ final class ShelfOpening
         }
         $z = $front = 0;
         foreach (array_filter($walls) as $p) {
-            if (($p['type'] === 'side' && ($p['y'] > $y || $p['y'] + $p['height'] < $high))
-                || ($p['type'] === 'shelf' && ($p['x'] > $x || $p['x'] + $p['width'] < $end))) {
+            if (($p['type'] === 'side' && ($p['y'] > $y || $high > $p['y'] + $p['height']))
+                || ($p['type'] === 'shelf' && ($p['x'] > $x || $end > $p['x'] + $p['width']))) {
                 throw new InvalidArgumentException('Границы проёма не совпадают.');
             }
             $z = max($z, $p['z']);
@@ -77,7 +172,7 @@ final class ShelfOpening
             $z = max($z, $part['z'] + $part['depth']);
         }
 
-        return $cell + ['depth' => $front - $z];
+        return $cell + ['depth' => $front - $z, 'front' => $front];
     }
 
     private static function validateFronts(array $cell, array $module): void
@@ -103,6 +198,9 @@ final class ShelfOpening
         }
         if ($depth < 1 || ($inside && ($drawers || $depth <= 20 || $h < ($t + 1) * $inside + 1 || $w <= 2))) {
             throw new InvalidArgumentException('Недостаточно места для стенки или внутренних полок.');
+        }
+        if (isset($module['light']) && (! $inside || $module['light']['offset'] + 26 > $depth || 2 * $module['light']['trim'] + 22 > $w)) {
+            throw new InvalidArgumentException('Проверьте подсветку внутренних полок.');
         }
         if ($drawers && ($depth < 155 || $w < 2 * $t + 66)) {
             throw new InvalidArgumentException('Для ящиков недостаточно места.');

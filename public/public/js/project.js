@@ -1,5 +1,25 @@
 const byId=id=>document.getElementById(id)
 
+export function startProject(create) {
+    const form=byId('project-start')
+    const error=form.querySelector('[role=alert]')
+    form.oninput=()=>error.textContent=''
+    return new Promise(resolve=>{
+        form.onsubmit=event=>{
+            event.preventDefault()
+            try {
+                const values=Object.fromEntries(new FormData(form))
+                const project=create(values)
+                form.parentElement.remove()
+                resolve(project)
+            } catch(e) {
+                if(!(e instanceof RangeError)) throw e
+                error.textContent=e.message
+            }
+        }
+    })
+}
+
 export function table(columns,rows) {
     return '<div class="scroll-table"><table><thead><tr>'+columns.map(c=>'<th>'+c+'</th>').join('')+'</tr></thead><tbody>'+
         rows.map(row=>'<tr>'+row.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'

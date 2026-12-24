@@ -1,7 +1,244 @@
 import test from 'node:test'
-import { paint } from '../../public/js/wardrobe-view.js'
+import { bindJoint,moduleReport } from '../../public/js/wardrobe-joint-editor.js'
+import { moduleLeaves } from '../../public/js/wardrobe-module.js'
+import { cornerAssembly, cornerFrame } from '../../public/js/wardrobe-corner.js'
+import { paint, paintCorner } from '../../public/js/wardrobe-view.js'
 import assert from 'node:assert/strict'
-import { buildModel, suggestSplit, defaults, estimate, openingWidths, sectionDefaults, setOpening, insertShelf, shelfRanges, shelfForGap, blockMovement } from '../../public/js/wardrobe-model.js'
+import { slidingDefaults } from '../../public/js/sliding-model.js'
+import { newEnd } from '../../public/js/wardrobe-ends.js'
+import { moveEnd } from '../../public/js/wardrobe-end-editor.js'
+import { emptyCabinet, buildModel, suggestSplit, defaults, estimate, openingWidths, sectionDefaults, setOpening, insertShelf, shelfRanges, shelfForGap, blockMovement } from '../../public/js/wardrobe-model.js'
+
+test('external shelves mirror the free corner without taking space from tracks, doors or drawers',()=>{
+    for(const initial of [defaults,slidingDefaults]) {
+        const base=buildModel(initial)
+        const end={...newEnd(),levels:[450,950,1450,1950]}
+        const m=buildModel({...initial,ends:{left:end,right:structuredClone(end)}})
+        assert.deepEqual(m.sliding,base.sliding)
+        assert.deepEqual(m.bounds,base.bounds)
+        assert.deepEqual(m.faces.map(f=>[f.doorWidth,f.height,f.length]),base.faces.map(f=>[f.doorWidth,f.height,f.length]))
+        assert.equal(m.totalWidth,initial.width+700)
+        assert.equal(m.hardware.bracket,16)
+        const {left,right}=m.ends
+        assert.equal(left.x,-350)
+        assert.equal(right.x,initial.width)
+        assert.equal(left.boards[0].y,m.h-450)
+        assert.equal(left.plan.mesh.length,right.plan.mesh.length)
+        left.plan.mesh.forEach((v,i)=>assert.ok(Math.abs(v.x+right.plan.mesh[i].x-350)<1e-6))
+        assert.equal(left.parts[0].edge,Math.round((350+initial.depth-20-220+Math.PI*55)*10)/10)
+        assert.equal(m.parts.length,base.parts.length+8)
+    }
+})
+
+test('end panel thickness, filler clearance, removable shelves and profile trimming share one cut list',()=>{
+    const light={tone:'ledWarm',control:'touch',profile:'ledInset',watts:9.6,trim:20,offset:6,wire:3,level:0}
+    const end={...newEnd(),depth:520,back:'board',mount:'pin',top:true,bottom:true,outer:true,light}
+    const s={...slidingDefaults,builtIn:{left:true,right:false,top:true,bottom:false,back:false},
+        mounting:{filler:{left:30}},ends:{left:end,right:newEnd()}}
+    const m=buildModel(s),e=m.ends.left
+    assert.ok(e.inner&&m.ends.right.inner)
+    assert.equal(e.run,504)
+    assert.equal(e.panels[1].depth,394)
+    assert.equal(e.panels[1].z+e.panels[1].depth,m.d-16)
+    assert.deepEqual(e.boards.map(b=>b.width),[318,316,316,316,316,318])
+    assert.ok(Math.max(...e.gaps)-Math.min(...e.gaps)<=1)
+    assert.equal(e.items.pin,16)
+    assert.equal(m.lighting.length,4*(316-110-40))
+    assert.equal(m.lighting.items.ledGroove,.664)
+    assert.equal(m.lighting.items.ledSupply30,1)
+    for(const patch of [{levels:[400,401,501,600]},{light:{...light,trim:120}},{light:{...light,level:5}},{radius:317},
+        {shape:'bevel',cutWidth:99,cutDepth:430},{outer:false},{depth:900},{lift:2330}]) {
+        assert.throws(()=>buildModel({...s,ends:{left:{...end,...patch}}}),RangeError)
+    }
+})
+
+test('a shared end keeps the hinge drilling away from outside boards, unlike a separate upright',()=>{
+    const s={...defaults,sections:[{rail:false,shelves:0}],builtIn:{left:true,right:true,bottom:true,top:true,back:true}}
+    const first=m=>m.faces[0].hingeOffsets[0]+m.faces[0].y
+    const axis=first(buildModel(s))
+    const left={...newEnd(),count:1,levels:[s.height-axis]}
+    s.ends={left}
+    assert.ok(Math.abs(first(buildModel(s))-axis)>=30)
+    left.inner=true
+    assert.equal(first(buildModel(s)),axis)
+})
+
+test('corner wall lengths and prices include each outside end once',()=>{
+    const item={name:'Item',price:100,color:'#abcdef'}
+    const catalog={boards:{oak:item,cashmere:item},handles:{black:item},hinges:{soft:item},items:new Proxy({},{get:()=>item})}
+    const s={...defaults,corner:{leftGap:75,rightGap:70,right:structuredClone(defaults)}}
+    const base=cornerAssembly(s,catalog,'left')
+    s.ends={left:{...newEnd(),shape:'arc'},right:{...newEnd(),shape:'bevel',width:280,cutWidth:110,cutDepth:160}}
+    assert.throws(()=>cornerAssembly(s,catalog,'left'),RangeError)
+    moveEnd(s,s.corner.right,'right')
+    const m=cornerAssembly(s,catalog,'right')
+    assert.equal(m.leftWall,base.leftWall+350)
+    assert.equal(m.rightWall,base.rightWall+280)
+    assert.equal(m.cost,m.left.quote.cost+m.right.quote.cost)
+    assert.ok(m.cost>base.cost+1600)
+    moveEnd(s.corner.right,s,'right')
+    assert.equal(s.corner.right.ends,undefined)
+    assert.equal(s.ends.right.width,280)
+})
+
+test('new cabinets use the requested dimensions and empty independent sections',()=>{
+    for(const initial of [defaults,slidingDefaults]) {
+        const before=structuredClone(initial)
+        const cabinet=emptyCabinet(initial,{width:'1650',height:'2030',depth:'610',thickness:'18',bays:'2',leaves:'2'})
+        assert.deepEqual([cabinet.width,cabinet.height,cabinet.depth,cabinet.thickness],[1650,2030,610,18])
+        const model=buildModel(cabinet)
+        assert.equal(model.bays.length,2)
+        assert.ok(model.bays.every(bay=>!bay.positions.length&&!bay.drawers.length))
+        assert.ok(cabinet.sections.every(bay=>!bay.rail))
+        cabinet.sections[0].shelves=2
+        assert.equal(cabinet.sections[1].shelves,0)
+        if(initial.sliding) {
+            assert.deepEqual(cabinet.sliding.leaves,[['front'],['front']])
+            cabinet.sliding.leaves[0][0]='mirror'
+            assert.equal(cabinet.sliding.leaves[1][0],'front')
+        }
+        assert.deepEqual(initial,before)
+    }
+})
+
+const niche={left:false,right:false,top:false,bottom:false,back:false}
+
+test('niche trim changes the cabinet envelope, keeps floor datums and leaves hinge support independent',()=>{
+    const config={...defaults,builtIn:niche,sections:[{rail:false,shelves:1,shelfHeights:[850],paired:true}],
+        mounting:{clearance:{left:5,right:7,top:15,bottom:3,back:22},filler:{left:40,right:60,top:80,bottom:50},board:'oak'}}
+    const m=buildModel(config)
+    assert.deepEqual([m.bounds.fit.width,m.bounds.fit.height,m.bounds.depth],[1388,1952,582])
+    assert.deepEqual(m.posts.map(p=>p.x),[45,1417])
+    assert.equal(m.bays[0].x,61)
+    assert.equal(m.bays[0].width,1356)
+    assert.deepEqual(m.bays[0].positions,[1250])
+    assert.deepEqual(m.faces.map(f=>[f.doorX,f.doorWidth,f.y,f.height,f.overlay]),[[47,691,97,1948,14],[740,691,97,1948,14]])
+    assert.equal(m.faces[0].support.down,false)
+    assert.deepEqual(m.parts.filter(p=>p.trim).map(p=>[p.length,p.width,p.decor]),[[2082,40,'oak'],[2082,60,'oak'],[1388,80,'oak'],[1388,50,'oak']])
+    config.mounting.joint='horizontal'
+    config.mounting.reveal={left:5,top:4,right:6,bottom:12}
+    const other=buildModel(config)
+    assert.deepEqual(other.parts.filter(p=>p.trim).map(p=>p.length),[1952,1952,1488,1488])
+    assert.deepEqual(other.faces.map(f=>f.overlay),[11,10])
+    assert.equal(other.faces[0].height,1936)
+    assert.equal(other.bays[0].width,m.bays[0].width)
+    assert.equal(other.faces[0].doorX,50)
+    assert.equal(other.faces[1].doorX+other.faces[1].doorWidth,1427)
+    config.mounting.reveal.left=16
+    assert.throws(()=>buildModel(config),/Краевые/)
+})
+
+test('horizontal front joints respect the room datum and staggered niche edges',()=>{
+    const upper={span:2,type:'doors',level:360,count:1,doorCount:2}
+    const lower={span:2,type:'drawers',level:600,count:2}
+    const sections=[{shelves:1,rail:false,upper,lower},{shelves:0,rail:false}]
+    const mounting={clearance:{left:10,top:15,bottom:10},filler:{right:50,top:60,bottom:40}}
+    const m=buildModel({...defaults,builtIn:niche,sections,mounting})
+    const [door]=m.uppers[0].doors
+    assert.equal(door.y,77)
+    assert.equal(door.height,365)
+    assert.equal(door.y+door.height+2,m.bays[0].doors[0].y)
+    assert.equal(m.bays[0].doors[0].y+m.bays[0].doorHeight,1499)
+    assert.equal(m.lowers[0].drawers[0].y,1501)
+    const last=m.lowers[0].drawers.at(-1)
+    assert.equal(last.frontX,14)
+    assert.equal(last.frontWidth,1434)
+    assert.equal(last.y+last.height,2048)
+})
+
+test('a raised niche with no bottom still needs drawer bases, including when dragged',()=>{
+    const config={...defaults,builtIn:niche,mounting:{clearance:{bottom:5},filler:{bottom:60}}}
+    const m=buildModel(config)
+    const bay=m.bays[0],block=bay.blocks[0]
+    assert.equal(block.base,65)
+    assert.ok(block.raised)
+    assert.equal(block.bottom-block.top,block.span+2*m.t)
+    assert.equal(blockMovement(bay,block,m.h,m.t).clamp(0),65)
+    assert.ok(m.parts.some(p=>p.name==='Полка под ящиками'))
+    assert.equal(m.faces.find(f=>f.id==='s1d0').support.down,false)
+    assert.equal(bay.drawers.at(-1).y+bay.drawers.at(-1).height,m.h-67)
+    assert.throws(()=>buildModel({...config,mounting:{filler:{left:-5}}}),/целыми/)
+    assert.throws(()=>buildModel({...config,mounting:{clearance:{top:1.5}}}),/целыми/)
+    assert.throws(()=>buildModel({...config,mounting:{filler:{left:1200,right:300}}}),/слишком много/)
+})
+
+test('hinged built-ins retain hinge supports and clear openings in every shell combination',()=>{
+    for(const thickness of [16,18]) for(let mask=0;mask<32;mask++) {
+        const builtIn=Object.fromEntries(Object.keys(niche).map((key,i)=>[key,!!(mask & (1<<i))]))
+        const settings={...defaults,thickness,builtIn,width:1501}
+        const m=buildModel(settings)
+        const {left,right,top,bottom,back}=builtIn
+        assert.deepEqual(m.bays.map(b=>b.width),openingWidths({...settings,builtIn:null}))
+        assert.equal(m.posts.length,2-Number(left)-Number(right))
+        assert.equal(m.parts.filter(p=>p.name.startsWith('Монтажная стойка')).reduce((n,p)=>n+p.count,0),2*m.posts.length)
+        assert.equal(m.parts.some(p=>p.name==='Задняя стенка'),back)
+        assert.equal(m.bounds.depth,560+(back?3:0))
+        assert.equal(m.plinth,bottom?80:0)
+        assert.equal(m.bays[0].doorX,left?2:4)
+        assert.equal(m.bays[0].drawers[0].frontX,left?2:4)
+        assert.equal(m.bays[0].doors.length,1)
+        assert.equal(m.bays[0].drawers[0].y-m.bays[0].doors[0].y-m.bays[0].doorHeight,2)
+        const drawer=m.bays[0].drawers.at(-1)
+        assert.equal(drawer.y+drawer.height,m.h-(bottom?82:10))
+        assert.equal(m.bays[0].doors[0].overlay,thickness-(left?2:4))
+        assert.equal(m.bays[1].doors[0].overlay,thickness/2-1)
+        assert.equal(m.parts.some(p=>p.name==='Полка под ящиками'),!bottom)
+        assert.equal(m.bays[2].doorX+m.bays[2].doorWidth,m.w-(right?2:4))
+        assert.equal(m.bays[2].doorHeight,m.h-(top?2:5)-(bottom?82:10))
+        assert.equal(m.bays[2].doors[0].mount.includes('стойка'),!right)
+        assert.equal(m.hardware.halfOverlay,m.bays[1].doors[0].hinges)
+        assert.equal(m.hardware.angle,4*(Number(!bottom)+Number(!top)))
+        assert.ok(m.faces.every(f=>!f.mountError))
+        assert.ok(m.parts.every(p=>p.length>0 && p.width>0))
+    }
+})
+
+test('hinge support follows the outside of a pair and the fixed shelf under a flap',()=>{
+    const config={...defaults,builtIn:niche,sections:[{rail:false,shelves:0,paired:true,doorSplits:[1100],innerDrawers:true,drawers:2}]}
+    const m=buildModel(config)
+    const [a,b,c,d]=m.bays[0].doors
+    assert.deepEqual(a.support,{left:true,right:false,down:true})
+    assert.deepEqual(d.support,{left:false,right:true,down:false})
+    assert.deepEqual(m.bays[0].drawers[0].doorKeys,[c.key,d.key])
+    assert.equal(m.posts.filter(p=>p.inserts.length===1).length,2)
+    assert.ok(b.mount.includes('стойка'))
+    const faces={s0d0:{opening:'down'},s0d1:{opening:'left'},s0d2:{opening:'down'}}
+    const changed=buildModel({...config,faces})
+    assert.match(changed.faces[0].mount,/перегородку/)
+    assert.match(changed.faces[1].mountError,/стыке/)
+    assert.match(changed.faces[2].mountError,/дна/)
+    assert.throws(()=>buildModel({...config,depth:199}),/стоек/)
+})
+
+test('hinge sketches clear shelves and stagger opposing plates on the same divider',()=>{
+    const config={...defaults,builtIn:niche,sections:[{rail:false,shelves:1,shelfHeights:[1050]},{rail:false,shelves:0}],
+        faces:{s0d0:{opening:'right'},s1d0:{opening:'left'}}}
+    const m=buildModel(config)
+    const [left,right]=m.faces
+    for(const f of m.faces) {
+        assert.equal(f.hingeOffsets.length,5)
+        assert.ok(f.hingeOffsets.every(y=>y+f.y<=1020 || y+f.y>=1096))
+    }
+    assert.ok(left.hingeOffsets.every(a=>right.hingeOffsets.every(b=>Math.abs(a-b)>=70)))
+    const short=buildModel({...config,sections:[{rail:false,shelves:0,doorSplits:[1980]}]})
+    assert.deepEqual(short.faces[0].hingeOffsets,[])
+})
+
+test('shared doors and drawers use the niche reveals and avoid hinges between unsupported leaves',()=>{
+    const upper={span:3,type:'doors',level:360,count:0,doorCount:'auto'}
+    const lower={span:3,type:'drawers',level:540,count:2}
+    const sections=[{shelves:0,rail:false,upper,lower},{shelves:1,rail:false},{shelves:2,rail:false}]
+    const config={...defaults,builtIn:niche,sections}
+    const m=buildModel(config)
+    assert.equal(m.uppers[0].doors[0].height,362)
+    assert.match(m.uppers[0].doors[1].mountError,/средней/)
+    assert.equal(m.lowers[0].drawers[0].frontWidth,m.w-8)
+    const last=m.lowers[0].drawers.at(-1)
+    assert.equal(last.y+last.height,m.h-10)
+    const fixed=buildModel({...config,faces:{u0d1:{opening:'down'}}})
+    assert.ok(fixed.faces.every(f=>!f.mountError))
+    assert.equal(fixed.hardware.drops,1)
+})
 
 test('two 548 mm bays fit inside a 1150 mm wardrobe', () => {
     const sections = [{ shelves: 5, rail: false }, { shelves: 2, rail: true }]
@@ -425,10 +662,124 @@ test('independent groups reject overlapping, out-of-bounds and conflicting inter
 })
 
 
+test('switching corner types restores blind offsets and preserves custom shelf settings',t=>{
+    const elements=new Map()
+    const field=id=>{
+        if(!elements.has(id)) elements.set(id,{value:'',validity:{}})
+        return elements.get(id)
+    }
+    const previous=globalThis.document
+    globalThis.document={getElementById:field}
+    t.after(()=>{if(previous===undefined) delete globalThis.document
+        else globalThis.document=previous})
+    const project={corner:{leftGap:65,rightGap:85}}
+    const view={motion:new Map()}
+    let opened
+    const editor=bindJoint(project,view,()=>{},value=>{opened=value})
+    editor.setup()
+    const type=field('joint-type')
+    assert.equal(type.value,'blind')
+    type.value='diagonal'
+    type.onchange()
+    assert.equal(project.corner.leftGap,450)
+    for(const [key,value] of [['doors','2'],['shelves','2'],['levels','520 1200']]) {
+        const input=field('joint-'+key)
+        input.value=value
+        input.oninput()
+    }
+    assert.equal(field('joint-direction').hidden,true)
+    field('joint-open').onclick()
+    assert.equal(opened,true)
+    view.motion.set('corner-right',{target:1})
+    field('joint-open').onclick()
+    assert.equal(opened,false)
+    type.value='blind'
+    type.onchange()
+    assert.deepEqual(project.corner,{leftGap:65,rightGap:85})
+    type.value='fold'
+    type.onchange()
+    assert.equal(field('joint-direction').hidden,false)
+    assert.deepEqual(project.corner.module.levels,[520,1200])
+})
+
+test('accessible, diagonal and folding corner cabinets have usable shelves, fronts and separate pricing',()=>{
+    const item={name:'Item',price:100,color:'#abcdef'}
+    const catalog={boards:{oak:item,cashmere:item},handles:{black:item},hinges:{soft:item},
+        items:{back:item,edge:item,screw:item,pin:item,cornerFold:{...item,name:'Fold'},cornerDiagonal:{...item,name:'Diagonal'}}}
+    const right={...defaults,depth:420,height:1900,sections:[{rail:false,shelves:0}]}
+    const module={type:'access',side:'left',doors:1,shelves:2,levels:[480,1040]}
+    const left={...right,depth:560,height:2100,corner:{leftGap:400,rightGap:300,right,module}}
+    const assembly=()=>cornerAssembly(left,catalog,'left')
+    const m=assembly()
+    assert.equal(m.left.filler,0)
+    assert.equal(m.right.filler,0)
+    assert.equal(m.module.h,1900)
+    assert.deepEqual(m.module.levels,[480,1040])
+    assert.equal(m.module.outline.length,6)
+    assert.equal(m.module.w,820)
+    assert.equal(m.module.depth,860)
+    assert.equal(m.module.parts.find(p=>p.name.startsWith('Полка')).count,2)
+    assert.equal(m.cost,m.left.quote.cost+m.right.quote.cost+m.module.quote.cost)
+    assert.deepEqual(moduleLeaves(m.module,0)[1],moduleLeaves(m.module,1)[1])
+    module.type='diagonal'
+    const diagonal=assembly().module
+    assert.deepEqual(diagonal.widths,[496])
+    assert.equal(diagonal.outline.length,5)
+    assert.match(moduleReport(diagonal,left,catalog,true,String,String),/480 \/ 1040/)
+    assert.match(moduleReport(diagonal,left,catalog,false,String,String),/Diagonal/)
+    assert.ok(diagonal.quote.lines.some(l=>l.name==='Diagonal'))
+    module.doors=2
+    assert.deepEqual(assembly().module.widths,[247,247])
+    module.type='fold'
+    for(const side of ['left','right']) {
+        module.side=side
+        const fold=assembly().module
+        assert.ok(fold.quote.lines.some(l=>l.name==='Fold' && l.quantity===1))
+        for(const progress of [0,.5,1]) {
+            const [a,b]=moduleLeaves(fold,progress)
+            assert.ok(Math.hypot(a.q[0]-b.p[0],a.q[1]-b.p[1])<=4.001)
+            for(const leaf of [a,b]) assert.ok(leaf.p.concat(leaf.q).every(Number.isFinite))
+        }
+    }
+    module.levels=[480,495]
+    assert.throws(assembly,RangeError)
+    delete module.levels
+    assert.equal(assembly().module.levels.length,2)
+    left.corner.leftGap=0
+    assert.throws(assembly,RangeError)
+})
+
+test('corner wall lengths, fillers and totals use both independent wings',()=>{
+    const item={name:'Item',price:100,color:'#abcdef'}
+    const catalog={boards:{oak:item,cashmere:item},handles:{black:item},hinges:{soft:item},
+        items:{back:item,edge:item,screw:item,slides:item,pin:item,push:item,drop:item}}
+    const right={...defaults,width:900,height:1800,depth:420,thickness:18,sections:[{rail:false,shelves:4,paired:true}]}
+    const left={...defaults,sections:[{rail:false,shelves:0,drawers:1}],corner:{leftGap:75,rightGap:90,right}}
+    const m=cornerAssembly(left,catalog,'left')
+    assert.equal(m.leftWall,1998)
+    assert.equal(m.rightWall,1553)
+    assert.equal(m.left.model.parts.at(-1).width,93)
+    assert.equal(m.right.model.parts.at(-1).width,90)
+    assert.equal(m.right.model.bays[0].doors.length,2)
+    assert.equal(m.total,Math.round((m.left.quote.cost+m.right.quote.cost)*1.4))
+    const view={wing:'left',yaw:0,pitch:.28,zoom:1,sizes:true,motion:new Map()}
+    const frame=cornerFrame(m,view,800,600)
+    const joint=frame.left.point(1575,2100,0)
+    assert.deepEqual(frame.right.point(-90,1800,0),joint)
+    assert.ok(frame.left.point(0,2100,0)[0]<joint[0])
+    assert.ok(frame.right.point(900,1800,0)[0]>joint[0])
+    left.corner.leftGap=left.corner.rightGap=0
+    const noFillers=cornerAssembly(left,catalog,'right')
+    assert.ok(noFillers.cost<m.cost)
+    assert.equal(noFillers.left.filler,0)
+    left.corner.rightGap=-1
+    assert.throws(()=>cornerAssembly(left,catalog,'right'),RangeError)
+})
+
 test('lower drawer slides, mirrors and independent 3D hit regions',()=>{
     const item={name:'Item',price:100,color:'#abcdef'}
     const catalog={boards:{oak:item,cashmere:item},handles:{black:item},hinges:{soft:item},
-        items:{back:item,edge:item,screw:item,slides:item,mirror:{...item,name:'Glass'}}}
+        items:{back:item,edge:item,screw:item,slides:item,pin:item,push:item,drop:item,mirror:{...item,name:'Glass'}}}
     const lower={type:'drawers',span:2,count:2,level:600}
     const settings={...defaults,sections:[{rail:false,shelves:0,lower},{rail:false,shelves:0}]}
     const model=buildModel(settings)
@@ -457,6 +808,8 @@ test('lower drawer slides, mirrors and independent 3D hit regions',()=>{
         paint(canvas,doors,settings,catalog,view)
         assert.equal(view.hits.length,0)
         lower.doorCount=4
+        settings.faces={l0d0:{opening:'down',kind:'profile'},l0d2:{kind:'knob'},u0d0:{kind:'push'}}
+        settings.sections[1].paired=true
         settings.sections[0].upper={type:'doors',span:2,count:0,level:400,doorCount:3}
         const both=buildModel(settings)
         paint(canvas,both,settings,catalog,view)
@@ -464,6 +817,20 @@ test('lower drawer slides, mirrors and independent 3D hit regions',()=>{
         view.facades='all'
         view.motion.set('door3-0',{value:1})
         paint(canvas,both,settings,catalog,view)
+        const assembly=cornerAssembly({...settings,corner:{leftGap:70,rightGap:80,right:structuredClone(settings)}},catalog,'right')
+        view.wing='right'
+        paintCorner(canvas,assembly,catalog,view)
+        for(const side of ['left','right']) assert.ok(view.hits.some(hit=>hit.key==='door3-0' && hit.side===side))
+        catalog.items.cornerFold=catalog.items.cornerDiagonal=item
+        for(const type of ['access','fold','diagonal']) {
+            const module={type,doors:2,side:'right',shelves:3}
+            const joint=cornerAssembly({...settings,corner:{leftGap:450,rightGap:400,module,right:structuredClone(settings)}},catalog,'right')
+            view.motion.set('corner',{value:.6})
+            paintCorner(canvas,joint,catalog,view)
+            assert.equal(view.hits.filter(h=>h.key==='corner').length,type==='fold'?2:1)
+            assert.equal(view.hits.some(h=>h.key==='corner-right'),type==='diagonal')
+            assert.ok(view.hits.every(hit=>hit.polygon.flat().every(Number.isFinite)))
+        }
         for(const key of ['door2-0','door2-1','door2-2','door2-3','door3-0','door3-1','door3-2']) assert.ok(view.hits.some(hit=>hit.key===key))
         assert.ok(view.hits.every(hit=>hit.polygon.flat().every(Number.isFinite)))
     } finally {
@@ -586,4 +953,64 @@ test('shared base tracks uneven section doors independently of mezzanine and pre
             for(let i=1;i<n;i++) assert.equal(doors[i].doorX-doors[i-1].doorX-doors[i-1].doorWidth,2)
         }
     }
+})
+
+test('paired leaves share a single opening and the same inner drawers at each level',()=>{
+    const section={shelves:1,rail:false,paired:true,drawers:1,innerDrawers:true,doorSplits:[1600],extraMirrors:[{width:333}]}
+    const m=buildModel({...defaults,width:1001,sections:[section]})
+    const b=m.bays[0]
+    assert.equal(b.doors.length,4)
+    assert.deepEqual(b.doors.map(d=>d.doorWidth),[497,498,497,498])
+    assert.equal(b.doors[1].doorX,501)
+    assert.deepEqual(b.doors.map(d=>d.hingeLeft),[true,false,true,false])
+    assert.equal(b.doors[1].mirror.width,333)
+    assert.deepEqual(b.drawers[0].doorKeys,['door0-2','door0-3'])
+    assert.equal(m.parts.some(p=>p.name==='Перегородка'),false)
+    assert.equal(m.hardware.handles,5)
+})
+
+test('custom plinth and finish allocations change cut list and pricing, zero removes the plinth',()=>{
+    const settings={...defaults,plinth:110,inset:65,leftBoard:'sage',rightBoard:'black',plinthBoard:'sage',interior:'white',
+        sections:[{shelves:2,rail:false},{shelves:0,rail:false}],
+        faces:{s0d0:{kind:'push',board:'sage'},s1d0:{opening:'right',kind:'profile',finish:'brass',length:320,x:25,y:1100}}}
+    const m=buildModel(settings)
+    assert.equal(m.inset,65)
+    assert.equal(m.bays[0].doorHeight,1986)
+    assert.equal(m.parts.find(p=>p.name==='Цоколь').width,110)
+    assert.equal(m.parts.find(p=>p.name==='Боковина правая').decor,'black')
+    assert.equal(m.parts.find(p=>p.name==='Полка').decor,'white')
+    assert.equal(m.hardware.handles,1)
+    assert.equal(m.hardware.push,1)
+    assert.equal(m.faces[1].layout.x,25)
+    assert.equal(m.faces[1].layout.fits,true)
+    const item={price:100,name:'Item'}
+    const catalog={boards:{black:item,sage:{...item,name:'Sage'},white:item,oak:item,cashmere:item},
+        handles:{brass:{...item,name:'Скоба · латунь'}},hinges:{soft:item},items:{push:{...item,name:'Push'},back:item,edge:item,pin:item,screw:item}}
+    const q=estimate(m,settings,catalog)
+    assert.ok(q.lines.some(l=>l.name==='Push' && l.quantity===1))
+    assert.ok(q.lines.some(l=>l.name==='Рейлинг 320 мм · латунь'))
+    assert.ok(q.lines.some(l=>l.name==='Детали · Sage'))
+    const bare=buildModel({...settings,plinth:0})
+    assert.equal(bare.bays[0].doorHeight,2096)
+    assert.ok(!bare.parts.some(p=>p.name==='Цоколь'))
+    assert.equal(m.hardware.screw-bare.hardware.screw,4)
+    assert.throws(()=>buildModel({...settings,inset:545}),RangeError)
+})
+
+test('a wide drawer and a bottom hinged front have independent hardware',()=>{
+    const lower={type:'drawers',level:580,span:2,count:1}
+    const settings={...defaults,plinth:100,sections:[{rail:false,shelves:0,lower},{rail:false,shelves:0}],
+        faces:{s0d0:{kind:'none'},l0r0:{axis:'horizontal',y:20,length:240},l0d0:{opening:'down',kind:'knob'}}}
+    const m=buildModel(settings)
+    assert.equal(m.lowers[0].drawers[0].layout.y,20)
+    assert.equal(m.hardware.handles,2)
+    settings.faces.l0r0.y=2
+    assert.equal(buildModel(settings).lowers[0].drawers[0].layout.fits,false)
+    Object.assign(lower,{type:'doors',doorCount:1,count:0})
+    const flap=buildModel(settings)
+    assert.equal(flap.hardware.slides,0)
+    assert.equal(flap.hardware.drops,1)
+    assert.equal(flap.lowers[0].doors[0].height,477)
+    assert.equal(flap.lowers[0].doors[0].layout.opening,'down')
+    assert.equal(flap.hardware.hinges,m.hardware.hinges)
 })

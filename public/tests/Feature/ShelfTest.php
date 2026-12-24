@@ -11,6 +11,256 @@ class ShelfTest extends TestCase
 {
     use RefreshDatabase;
 
+    private function bookcase(): array
+    {
+        $data = $this->project();
+        $shelf = array_replace($data['settings']['parts'][0], [
+            'x' => 18, 'y' => 0, 'width' => 764, 'depth' => 320, 'mount' => 'screw', 'quantity' => 4,
+        ]);
+        $side = array_replace($shelf, ['type' => 'side', 'x' => 0, 'width' => 18, 'height' => 900]);
+        $data['settings']['parts'] = [
+            $side, array_replace($side, ['x' => 782]), $shelf,
+            array_replace($shelf, ['y' => 582]), array_replace($shelf, ['y' => 882]),
+        ];
+        $module = [
+            'refs' => [0, 1, 2, 3], 'kind' => 'pair', 'back' => 'none', 'inside' => 1,
+            'body' => 'oak', 'hinge' => 'soft', 'gap' => 2, 'thickness' => 18, 'spacing' => 32,
+            'fronts' => [
+                ['board' => 'sage', 'finish' => 'glass', 'handle' => 'push', 'pitch' => 0],
+                ['board' => 'walnut', 'finish' => 'slats', 'handle' => 'brass', 'pitch' => 0],
+            ],
+        ];
+        $data['settings']['modules'] = [$module, array_replace($module, [
+            'refs' => [0, 1, 3, 4], 'kind' => 'open', 'back' => 'white', 'inside' => 0, 'fronts' => [],
+        ])];
+
+        return $data;
+    }
+
+    private function cornerProject(): array
+    {
+        $data = $this->bookcase();
+        $left = $data['settings'];
+        unset($left['markup']);
+        $left['recipe'] = [
+            'layout' => 'bookcase', 'base' => 564, 'width' => 800, 'height' => 900, 'depth' => 320,
+            'columns' => 1, 'rows' => 1, 'board' => 'oak', 'thickness' => 18, 'arm' => 260, 'back' => false,
+        ];
+        $left['modules'][0]['fronts'][0]['board'] = 'white';
+        $data['settings']['corner'] = [
+            'joint' => 'clear', 'gap' => 60, 'leftLift' => 350, 'rightLift' => 0, 'walls' => true, 'left' => $left,
+        ];
+
+        return $data;
+    }
+
+    public function test_three_walls_keep_independent_lighting_support_and_full_height(): void
+    {
+        $data = $this->cornerProject();
+        $light = ['tone' => 'ledWarm', 'offset' => 30, 'trim' => 20, 'profile' => 'ledInset', 'cable' => 'end'];
+        $base = ['kind' => 'plinth', 'height' => 110, 'inset' => 35, 'margin' => 20, 'size' => 40, 'pairs' => 2, 'board' => 'graphite', 'notchH' => 130, 'notchD' => 20];
+        $data['settings']['support'] = $base;
+        $data['settings']['modules'][0]['light'] = $light;
+        $corner = &$data['settings']['corner'];
+        $corner['joint'] = 'right';
+        $corner['end'] = $corner['left'];
+        $corner['endLift'] = 450;
+        $corner['end']['support'] = array_replace($base, ['kind' => 'footMetal']);
+        $corner['end']['parts'][0]['light'] = $light;
+        $url = $this->actingAs(User::factory()->create())->postJson(route('shelves.store'), $data)->assertOk()->json('url');
+        $this->get($url)->assertOk()->assertViewHas('settings.height', 1460)->assertViewHas('settings.width', 800)
+            ->assertViewHas('settings.depth', 1180)->assertViewHas('settings.corner', $corner)
+            ->assertViewHas('settings.modules.0.light', $light)->assertViewHas('settings.support', $base);
+        $this->get(route('wardrobes.index'))->assertSee('П-образные полки · Деталей — 15');
+        $corner['end']['parts'][0]['light']['tone'] = 'wrong';
+        $corner['left']['support'] = array_replace($base, ['pairs' => 1]);
+        $this->patchJson($url, $data)->assertJsonValidationErrors(['settings.corner.end.parts.0.light.tone', 'settings.corner.left.support.pairs']);
+        unset($data['settings']['corner']);
+        $this->patchJson($url, $data)->assertOk();
+        $this->get($url)->assertViewHas('settings.height', 1010);
+        $data['settings']['support']['inset'] = 310;
+        $this->patchJson($url, $data)->assertJsonValidationErrors('settings.parts');
+    }
+
+    public function test_hexagonal_cells_and_inclined_panels_use_actual_outlines(): void
+    {
+        $data = $this->project();
+        $part = array_replace($data['settings']['parts'][0], ['type' => 'hex', 'x' => 0, 'y' => 0, 'z' => 0, 'width' => 480, 'height' => 416, 'gauge' => 18]);
+        $data['settings']['parts'] = [$part, array_replace($part, ['x' => 376, 'y' => 216])];
+        $data['settings']['recipe'] = ['layout' => 'honey', 'width' => 480, 'height' => 416, 'depth' => 230, 'space' => 16,
+            'rows' => 1, 'columns' => 2, 'arm' => 260, 'board' => 'oak', 'thickness' => 18, 'back' => false];
+        $url = $this->actingAs(User::factory()->create())->postJson(route('shelves.store'), $data)->assertOk()->json('url');
+        $this->get($url)->assertViewHas('settings.recipe', $data['settings']['recipe']);
+        $data['settings']['parts'][1]['x'] = 300;
+        $this->patchJson($url, $data)->assertJsonValidationErrors('settings.parts');
+        unset($data['settings']['recipe']);
+        $data['settings']['parts'] = [array_replace($part, ['type' => 'slope', 'rise' => 360, 'height' => 383, 'descending' => false]),
+            ['type' => 'side', 'x' => 400, 'y' => 0, 'z' => 0, 'width' => 18, 'height' => 300, 'depth' => 230, 'board' => 'oak', 'mount' => 'screw', 'quantity' => 4, 'edge' => 'front']];
+        $this->patchJson($url, $data)->assertOk();
+        $data['settings']['parts'][0]['descending'] = true;
+        $this->patchJson($url, $data)->assertJsonValidationErrors('settings.parts');
+        unset($data['settings']['parts'][0]['rise']);
+        $this->patchJson($url, $data)->assertJsonValidationErrors('settings.parts.0.rise');
+    }
+
+    public function test_corner_sides_keep_independent_openings_recipes_and_room_dimensions(): void
+    {
+        $data = $this->cornerProject();
+        $url = $this->actingAs(User::factory()->create())->postJson(route('shelves.store'), $data)->assertOk()->json('url');
+        $this->get($url)->assertOk()->assertViewHas('settings.corner', $data['settings']['corner'])
+            ->assertViewHas('settings.width', 1180)->assertViewHas('settings.depth', 1180)->assertViewHas('settings.height', 1250);
+        $this->get(route('wardrobes.index'))->assertOk()->assertSee('Угловые полки · Деталей — 10')->assertSee('Заполнено проёмов — 4');
+
+        $data['settings']['corner']['joint'] = 'right';
+        $data['settings']['corner']['walls'] = false;
+        $data['settings']['corner']['left']['modules'][0]['inside'] = 3;
+        $this->patchJson($url, $data)->assertOk();
+        $this->get($url)->assertOk()->assertViewHas('settings.width', 800)->assertViewHas('settings.depth', 1180)
+            ->assertViewHas('settings.modules', $data['settings']['modules'])->assertViewHas('settings.corner', $data['settings']['corner']);
+    }
+
+    public function test_corner_rejects_bad_parts_references_and_invalid_join_settings(): void
+    {
+        $this->actingAs(User::factory()->create());
+        foreach ([
+            'gap' => -5, 'joint' => 'unknown', 'leftLift' => 0.5, 'walls' => 'no',
+            'left.parts.0.width' => 20, 'left.parts.1.x' => 0, 'left.modules.0.refs.2' => 98,
+            'left.modules.0.fronts.0.board' => 'bad', 'left.recipe.layout' => 'corner',
+        ] as $key => $value) {
+            $data = $this->cornerProject();
+            data_set($data, 'settings.corner.'.$key, $value);
+            $this->postJson(route('shelves.store'), $data)->assertUnprocessable();
+        }
+        $this->assertDatabaseCount('wardrobe_projects', 0);
+    }
+
+    public function test_each_opening_keeps_its_own_fronts_and_interior_when_edited(): void
+    {
+        $data = $this->bookcase();
+        $data['settings']['recipe'] = [
+            'layout' => 'bookcase', 'base' => 564, 'width' => 800, 'height' => 900, 'depth' => 320,
+            'columns' => 1, 'rows' => 1, 'board' => 'oak', 'thickness' => 18, 'arm' => 260, 'back' => false,
+        ];
+        $url = $this->actingAs(User::factory()->create())->postJson(route('shelves.store'), $data)->assertOk()->json('url');
+        $this->get($url)->assertOk()->assertViewHas('settings.recipe.base', 564)
+            ->assertViewHas('settings.modules', $data['settings']['modules']);
+
+        $data['settings']['modules'][0] = array_replace($data['settings']['modules'][0], [
+            'kind' => 'drawers', 'inside' => 0, 'fronts' => [
+                ['board' => 'sage', 'finish' => 'milled', 'handle' => 'push', 'pitch' => 180],
+                ['board' => 'oak', 'finish' => 'plain', 'handle' => 'black', 'pitch' => 0],
+            ],
+        ]);
+        $this->patchJson($url, $data)->assertOk();
+        $this->get($url)->assertOk()->assertViewHas('settings.modules', $data['settings']['modules']);
+    }
+
+    public function test_common_front_can_be_changed_and_removed_without_losing_shelves_or_backs(): void
+    {
+        $data = $this->bookcase();
+        $modules = &$data['settings']['modules'];
+        $door = $modules[0];
+        $door['inside'] = 0;
+        $door['extraRefs'] = [$modules[1]['refs']];
+        $modules[0]['kind'] = 'open';
+        $modules[0]['fronts'] = [];
+        $modules[] = $door;
+        $url = $this->actingAs(User::factory()->create())->postJson(route('shelves.store'), $data)->assertOk()->json('url');
+        $this->get($url)->assertOk()->assertViewHas('settings.modules', $modules);
+        $this->get(route('wardrobes.index'))->assertOk()->assertSee('Заполнено проёмов — 2');
+
+        $modules[2]['kind'] = 'right';
+        array_pop($modules[2]['fronts']);
+        $this->patchJson($url, $data)->assertOk();
+        $this->get($url)->assertOk()->assertViewHas('settings.modules', $modules);
+
+        array_pop($modules);
+        $this->patchJson($url, $data)->assertOk();
+        $this->get($url)->assertOk()->assertViewHas('settings.modules', $modules)
+            ->assertViewHas('settings.parts', $data['settings']['parts']);
+    }
+
+    public function test_internal_drawers_leave_other_shelves_and_shared_doors_intact_on_reopening(): void
+    {
+        $data = $this->bookcase();
+        [$door, $upper] = $data['settings']['modules'];
+        $bottom = array_replace($door, ['kind' => 'open', 'fronts' => []]);
+        $door['inside'] = 0;
+        $door['extraRefs'] = [$upper['refs']];
+        $upper['kind'] = 'drawers';
+        $upper['fronts'] = [
+            ['board' => 'oak', 'finish' => 'plain', 'handle' => 'push', 'pitch' => 130],
+            ['board' => 'white', 'finish' => 'plain', 'handle' => 'push', 'pitch' => 0],
+        ];
+        foreach ($data['settings']['parts'] as $i => $part) {
+            $data['settings']['parts'][$i]['depth'] = 195;
+        }
+        $data['settings']['modules'] = [$bottom, $door, $upper];
+        $url = $this->actingAs(User::factory()->create())->postJson(route('shelves.store'), $data)->assertOk()->json('url');
+        $this->get($url)->assertOk()->assertViewHas('settings.modules', $data['settings']['modules']);
+        $data['settings']['modules'] = [$upper, $door, $bottom];
+        $this->patchJson($url, $data)->assertOk();
+        $invalid = $data;
+        $invalid['settings']['modules'][0]['fronts'][1]['handle'] = 'brass';
+        $this->patchJson($url, $invalid)->assertUnprocessable()->assertJsonValidationErrors('settings.modules');
+        $invalid = $data;
+        $invalid['settings']['modules'][] = $upper;
+        $this->patchJson($url, $invalid)->assertUnprocessable()->assertJsonValidationErrors('settings.modules');
+        $this->get($url)->assertOk()->assertViewHas('settings.modules', $data['settings']['modules']);
+        $data['settings']['modules'] = [$door, $bottom];
+        $this->patchJson($url, $data)->assertOk();
+        $this->get($url)->assertOk()->assertViewHas('settings.modules', $data['settings']['modules']);
+    }
+
+    public function test_a_common_front_cannot_skip_or_repeat_an_opening_or_hide_another_front(): void
+    {
+        $this->actingAs(User::factory()->create());
+        $data = $this->bookcase();
+        $data['settings']['parts'][] = array_replace($data['settings']['parts'][2], ['y' => 270]);
+        $door = $data['settings']['modules'][0];
+        $door['inside'] = 0;
+        $door['refs'] = [0, 1, 2, 5];
+        $door['extraRefs'] = [[0, 1, 5, 3]];
+        $data['settings']['modules'] = [$door];
+        $url = $this->postJson(route('shelves.store'), $data)->assertOk()->json('url');
+        foreach ([
+            ['extraRefs' => [[0, 1, 3, 4]]], ['extraRefs' => [$door['refs']]],
+            ['extraRefs' => [[0, 1, 5]]], ['extraRefs' => [[0, 1, 5, 99]]],
+            ['kind' => 'drawers'], ['inside' => 1], ['back' => 'white'],
+        ] as $invalid) {
+            $data['settings']['modules'] = [array_replace($door, $invalid)];
+            $this->patchJson($url, $data)->assertUnprocessable();
+        }
+        $individual = $door;
+        unset($individual['extraRefs']);
+        $data['settings']['modules'] = [$door, $individual];
+        $this->patchJson($url, $data)->assertUnprocessable();
+        $this->get($url)->assertOk()->assertViewHas('settings.modules', [$door]);
+    }
+
+    public function test_invalid_boundaries_incompatible_fronts_and_unknown_materials_are_rejected(): void
+    {
+        $this->actingAs(User::factory()->create());
+        $data = $this->bookcase();
+        $pair = $data['settings']['modules'][0];
+        $front = $pair['fronts'][1];
+        $drawers = ['kind' => 'drawers', 'inside' => 0, 'fronts' => [$front, $front]];
+        foreach ([
+            ['refs' => [0, 1, 2, 4]], ['refs' => [0, 1, 2, 99]], ['refs' => [0, 1, 3, 4]],
+            ['refs' => [0, 1, 2]], ['refs' => [2, 1, 0, 3]], ['fronts' => [$front]],
+            ['fronts' => [$front, array_replace($front, ['board' => 'unknown'])]],
+            ['fronts' => [$front, $front + ['price' => 1]]],
+            ['kind' => 'decor', 'fronts' => [$front]],
+            ['kind' => 'drawers', 'inside' => 0], ['inside' => 1] + $drawers,
+            ['fronts' => array_fill(0, 8, $front)] + $drawers,
+            ['fronts' => [$front, array_replace($front, ['pitch' => 510])]] + $drawers,
+        ] as $invalid) {
+            $data['settings']['modules'][0] = array_replace($pair, $invalid);
+            $this->postJson(route('shelves.store'), $data)->assertUnprocessable();
+        }
+        $this->assertDatabaseCount('wardrobe_projects', 0);
+    }
+
     private function shapedProject(): array
     {
         $data = $this->project();
@@ -113,11 +363,13 @@ class ShelfTest extends TestCase
         $data = $this->project() + ['order_id' => $order->id, 'company_id' => 999];
 
         $this->actingAs($user)->get(route('shelves.create', ['order' => $order->id]))
-            ->assertOk()->assertSee('Полки')->assertViewHas('orderId', $order->id);
+            ->assertOk()->assertSee('Полки')->assertViewHas('orderId', $order->id)
+            ->assertSee('id="project-start"', false);
         $url = $this->postJson(route('shelves.store'), $data)->assertOk()->json('url');
 
         $this->assertDatabaseHas('wardrobe_projects', ['company_id' => $user->company_id, 'order_id' => $order->id]);
         $this->get($url)->assertOk()->assertSee($data['title'])->assertDontSee('<угол>', false)
+            ->assertDontSee('id="project-start"', false)
             ->assertViewHas('settings', $data['settings'] + ['kind' => 'shelves', 'width' => 850, 'height' => 18, 'depth' => 750]);
         $this->get(route('orders.show', $order))->assertOk()->assertSee($url)->assertSee($data['title']);
         $this->get(route('wardrobes.index'))->assertOk()->assertSee($url)->assertSee('850 × 18 × 750 мм')->assertSee('Деталей — 2');
@@ -128,6 +380,26 @@ class ShelfTest extends TestCase
         $this->get($url)->assertOk()->assertViewHas('settings', $data['settings'] + ['kind' => 'shelves', 'width' => 850, 'height' => 478, 'depth' => 750]);
         $this->get(route('orders.show', $order))->assertOk()->assertDontSee($data['title']);
         $this->assertDatabaseCount('wardrobe_projects', 1);
+    }
+
+    public function test_stair_sections_survive_reopening_and_validate_clearances_on_each_wall(): void
+    {
+        $data = $this->cornerProject();
+        $recipe = [
+            'layout' => 'stairs', 'low' => 900, 'width' => 800, 'height' => 900, 'depth' => 320,
+            'columns' => 1, 'rows' => 2, 'board' => 'oak', 'thickness' => 18, 'arm' => 260, 'back' => false,
+            'stairSections' => [['width' => 764, 'height' => 900, 'gaps' => [564, 282]]],
+        ];
+        $data['settings']['corner']['left']['recipe'] = $recipe;
+        $data['settings']['recipe'] = $recipe;
+        $url = $this->actingAs(User::factory()->create())->postJson(route('shelves.store'), $data)->assertOk()->json('url');
+        $this->get($url)->assertOk()->assertViewHas('settings.recipe', $recipe)
+            ->assertViewHas('settings.corner.left.recipe', $recipe)->assertViewHas('settings.modules', $data['settings']['modules']);
+        $data['settings']['recipe']['stairSections'][0]['width']++;
+        $data['settings']['corner']['left']['recipe']['stairSections'][0]['gaps'][0]++;
+        $this->patchJson($url, $data)->assertJsonValidationErrors(['settings.recipe.stairSections', 'settings.corner.left.recipe.stairSections.0.gaps']);
+        $data['settings']['recipe']['stairSections'][0]['gaps'] = [0];
+        $this->patchJson($url, $data)->assertJsonValidationErrors('settings.recipe.stairSections.0.gaps.0');
     }
 
     public function test_layout_parameters_survive_reopening_a_template(): void

@@ -56,14 +56,19 @@ export function drawOpenings(ctx,projection,view,catalog,ratio) {
     }
     view.openingHit=(x,y)=>hits.findLast(hit=>ctx.isPointInPath(hit.path,x*ratio,y*ratio))
     const draws=[]
-    if(!view.hideFronts) for(const unit of view.layout.fitted) {
+    if(!view.hideFronts && !view.picking) for(const unit of view.layout.fitted) {
+        if(view.mode==='front' && view.insideGroup===unit.index) continue
         for(const f of unit.leaves) {
             const p=progress(view,unit.index,f.index)
             const order=(f.x+f.width/2)*sin*down+(f.y+f.height/2)*up+f.z*cos*down
-            draws.push({unit,f,p,order})
+            // A pulled-out drawer passes in front of the far open door,
+            // while the near door still occludes the drawer.
+            const far=unit.m.extraRefs && p===1 && ((f.swing==='left' && sin>0) || (f.swing==='right' && sin<0))
+            const layer=unit.inset?(p?2:0):far?1:3
+            draws.push({unit,f,p,order,layer})
         }
     }
-    draws.sort((a,b)=>a.p-b.p||a.order-b.order)
+    draws.sort((a,b)=>a.layer-b.layer||a.p-b.p||a.order-b.order)
     for(const {unit,f,p} of draws) {
         const {width:w,height:h,depth:t,swing}=f
         const raised=swing==='up', drawer=swing==='drawers'
@@ -84,7 +89,7 @@ export function drawOpenings(ctx,projection,view,catalog,ratio) {
         }
         const fx=facing(1,0,0),fy=facing(0,1,0),fz=facing(0,0,1)
         const material=catalog.boards[f.board]
-        const i=cells.indexOf(unit.cell)
+        const i=cells.indexOf(unit.members[0])
         const surface=(points,paint,tint,stroke='#28332163')=>{
             const path=pathOf(points)
             if(paint.wood) {
@@ -100,7 +105,7 @@ export function drawOpenings(ctx,projection,view,catalog,ratio) {
             ctx.lineWidth=.75
             ctx.strokeStyle=stroke
             ctx.stroke(path)
-            hits.push({path,i,leaf:f.index})
+            hits.push({path,i,leaf:f.index,interior:!!unit.inset})
             return path
         }
         function box(x,y,z,a,b,d,paint=material) {
@@ -135,7 +140,7 @@ export function drawOpenings(ctx,projection,view,catalog,ratio) {
         if(isSlatted(f.finish)) {
             const sl=slats(f,unit.m.spacing)
             for(let j=0;j<sl.count;j++) {
-                const offset=(j+.5)*sl.pitch-sl.size/2
+                const offset=sl.start+j*sl.pitch
                 if(sl.vertical) box(offset,0,t,sl.size,h,8)
                 else box(0,offset,t,w,sl.size,8)
             }
@@ -163,9 +168,10 @@ export function drawOpenings(ctx,projection,view,catalog,ratio) {
         }
     }
     if(view.mode!=='front' && view.mode!=='3d') return
-    const focus=view.hoverCell??selected
+    const focus=view.hoverCell??(view.picking?-1:selected)
     if(focus>=0 && cells[focus]) {
-        const path=plane(cells[focus])
+        const group=!view.picking && view.layout.fitted.find(u=>u.m.extraRefs && u.index===cells[focus].index && u.index!==view.insideGroup)
+        const path=plane(group?group.cell:cells[focus])
         ctx.fillStyle='#1da47f13'
         ctx.fill(path)
         ctx.strokeStyle='#08785e'
@@ -173,6 +179,28 @@ export function drawOpenings(ctx,projection,view,catalog,ratio) {
         ctx.stroke(path)
     }
     if(view.showCells) cells.forEach((cell,i)=>{
+        if(view.picking) {
+            const chosen=view.picking.has(cell)
+            if(chosen) {
+                const path=plane(cell)
+                ctx.fillStyle='#12977336'
+                ctx.fill(path)
+                ctx.strokeStyle='#08785e'
+                ctx.lineWidth=2
+                ctx.stroke(path)
+            }
+            if(Math.min(cell.width,cell.height)*scale<24) return
+            const [x,y]=point(cell.x+cell.width/2,cell.y+cell.height/2,cell.front)
+            ctx.beginPath()
+            ctx.arc(x,y,13,0,2*Math.PI)
+            ctx.fillStyle=chosen?'#15634f':'#ffffffed'
+            ctx.fill()
+            ctx.fillStyle=chosen?'white':'#15634f'
+            ctx.font='bold 12px sans-serif'
+            ctx.textAlign='center'
+            ctx.fillText(String(i+1),x,y+4)
+            return
+        }
         if(cell.index!=null || Math.min(cell.width,cell.height)*scale<36) return
         const [x,y]=point(cell.x+cell.width/2,cell.y+cell.height/2,cell.front)
         ctx.beginPath()
